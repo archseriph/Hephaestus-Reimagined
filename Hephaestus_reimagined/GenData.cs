@@ -6,11 +6,11 @@ namespace Hephaestus_reimagined
 {
     public class GenData
     {
-        // Returns how many schematics must be studied to unlock crafting (2–11).
+        // Returns how many schematics must be studied to unlock crafting (2–11 unless changed in settings).
         // Two components: material tier (1–7) + item complexity (1–4 per category).
-        public static int GetSchematicComplexity(IItemGetter item, IKeywordedGetter keywords, string objType)
+        public static int GetSchematicComplexity(IItemGetter item, IKeywordedGetter keywords, string objType, BalanceSettings balance)
         {
-            uint tier = GetMaterialTier(keywords);
+            uint tier = GetMaterialTier(keywords, balance);
             int complexity = objType switch
             {
                 "Weapon" => GetWeaponComplexity(item),
@@ -18,7 +18,10 @@ namespace Hephaestus_reimagined
                 "Armor" or "Helmet" or "Shield" => GetArmorComplexity(item),
                 _ => 3
             };
-            return Math.Clamp((int)tier + complexity, 2, 11);
+            int min = Math.Max(1, balance.MinSchematics);
+            int max = Math.Max(min, balance.MaxSchematics);
+            int scaled = (int)Math.Round(((int)tier + complexity) * balance.SchematicMultiplier, MidpointRounding.AwayFromZero);
+            return Math.Clamp(scaled, min, max);
         }
 
         // Weapon complexity 1–4 by animation type.
@@ -49,16 +52,38 @@ namespace Hephaestus_reimagined
             return 3;
         }
 
+        // Hours of timed study to master tempering: a share of the schematic count, more for better materials, and more
+        // again for Daedric gear and artifacts.
+        public static float GetStudyHours(IKeywordedGetter keywords, string objType, int schematics, bool isArtifact, BalanceSettings balance, StudySettings study)
+        {
+            int step = 0;
+            if (objType != "Cooking" && objType != "Misc" && objType != "Jewelry")
+                step = GetMaterialTier(keywords, balance) switch
+                {
+                    1 or 2 => 0,
+                    3 or 4 => 1,
+                    5 or 6 => 2,
+                    _ => 3
+                };
+            bool daedric = keywords.Keywords != null
+                && (keywords.Keywords.Contains(Skyrim.Keyword.WeapMaterialDaedric)
+                    || keywords.Keywords.Contains(Skyrim.Keyword.ArmorMaterialDaedric));
+            float hours = MathF.Ceiling(schematics * study.HoursPerSchematic - 0.001f)
+                + step * study.ExtraHoursPerTier
+                + (daedric || isArtifact ? study.DaedricAndArtifactExtraHours : 0f);
+            return Math.Max(1f, MathF.Ceiling(hours * balance.StudyMultiplier - 0.001f));
+        }
+
         // Returns how many bench visits are required to master tempering.
-        // Unique items (Daedric artifacts, etc.) require double the threshold.
-        public static float GetMasteryThreshold(IKeywordedGetter keywords, string objType, bool isUnique)
+        // Unique items (Daedric artifacts, etc.) require more, double by default.
+        public static float GetMasteryThreshold(IKeywordedGetter keywords, string objType, bool isUnique, BalanceSettings balance)
         {
             float threshold;
             if (objType == "Cooking" || objType == "Misc" || objType == "Jewelry")
                 threshold = 3.0f;
             else
             {
-                uint tier = GetMaterialTier(keywords);
+                uint tier = GetMaterialTier(keywords, balance);
                 threshold = tier switch
                 {
                     1 or 2 => 3.0f,
@@ -68,8 +93,8 @@ namespace Hephaestus_reimagined
                 };
             }
             if (isUnique)
-                threshold *= 2.0f;
-            return threshold;
+                threshold *= balance.UniqueStudyMultiplier;
+            return Math.Max(0.5f, threshold * balance.StudyMultiplier);
         }
 
         // True for Dragonplate/Dragonscale armor or Dragonbone weapons specifically —
@@ -85,12 +110,17 @@ namespace Hephaestus_reimagined
                 || kw.Contains(Dawnguard.Keyword.DLC1WeapMaterialDragonbone);
         }
 
-        private static uint GetMaterialTier(IKeywordedGetter keywords)
+        private static uint GetMaterialTier(IKeywordedGetter keywords, BalanceSettings balance)
         {
             if (keywords.Keywords == null)
                 return 3;
 
             var kw = keywords.Keywords;
+
+            // the user's tiers for modded materials come first
+            foreach (var custom in balance.MaterialTiers)
+                if (kw.Any(k => k.FormKey == custom.Keyword.FormKey))
+                    return (uint)Math.Clamp(custom.Tier, 1, 7);
 
             // Tier 7 — Endgame
             if (

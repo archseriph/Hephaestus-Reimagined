@@ -9,6 +9,13 @@ FormList Property HEP_SchematicThreshold Auto
 FormList Property HEP_SchematicPerks Auto
 GlobalVariable Property HEP_ShowOtherBreakdowns Auto
 Actor Property PlayerRef Auto
+; filled only when tempering is learned by timed study
+FormList Property HEP_StudiedItems Auto
+FormList Property HEP_TrackedItems Auto
+FormList Property HEP_MasteryPerks Auto
+FormList Property HEP_ProgressGlobals Auto
+FormList Property HEP_ThresholdGlobals Auto
+float Property HEP_UnknownPatternMultiplier = 2.0 Auto
 
 ; DESIGN NOTE: a Papyrus call costs a lot on a busy install. The first version walked all ~2600 recipes (about
 ; 4 native calls each, twice) every time a page opened, which froze the menu for minutes. So now:
@@ -46,6 +53,9 @@ int oPage
 int oMatches
 int oShowOther
 int oRescan
+int oStudyPage
+int studyPage = 1
+int studyMaxPage = 1
 
 string[] statusNames
 string[] categoryNames
@@ -54,9 +64,7 @@ string[] categoryNames
 
 Event OnConfigInit()
     ModName = "Hephaestus"
-    Pages = new string[2]
-    Pages[0] = "Recipes"
-    Pages[1] = "Settings"
+    BuildPages()
     BuildNames()
     RegisterForModEvent("HEP_SchematicRead", "OnSchematicRead")
     StartScan()
@@ -65,15 +73,27 @@ EndEvent
 Event OnGameReload()
     parent.OnGameReload()
     RegisterForModEvent("HEP_SchematicRead", "OnSchematicRead")
-    EnsureCache()
-    if !scanDone
-        RegisterForSingleUpdate(5.0)
-    endIf
+    ; running the patcher again can reorder the recipe lists, and the cache is stored by list position
+    StartScan()
 EndEvent
 
 Event OnConfigOpen()
+    BuildPages()      ; the study style can change when the patcher is run again
     BuildNames()
 EndEvent
+
+Function BuildPages()
+    if HEP_StudiedItems
+        Pages = new string[3]
+        Pages[0] = "Recipes"
+        Pages[1] = "Tempering study"
+        Pages[2] = "Settings"
+    else
+        Pages = new string[2]
+        Pages[0] = "Recipes"
+        Pages[1] = "Settings"
+    endIf
+EndFunction
 
 Function BuildNames()
     statusNames = new string[3]
@@ -379,19 +399,93 @@ Event OnPageReset(string page)
     endIf
 
     EnsureCache()
+    ; forget the other pages' option ids, they are reused
+    oStatus = -1
+    oCategory = -1
+    oPage = -1
+    oShowOther = -1
+    oRescan = -1
+    oStudyPage = -1
     if page == "Settings"
         ShowSettings()
+    elseIf page == "Tempering study"
+        ShowStudy()
     else
         ShowRecipes()
     endIf
 EndEvent
 
+; Items the player has studied, newest first. The list is short, so it is read directly.
+Function ShowStudy()
+    SetCursorFillMode(LEFT_TO_RIGHT)
+    int total = HEP_StudiedItems.GetSize()
+    if total == 0
+        AddHeaderOption("Nothing studied yet")
+        AddEmptyOption()
+        AddTextOption("Use the Study Item power", "", OPTION_FLAG_DISABLED)
+        return
+    endIf
+    studyMaxPage = ((total - 1) / PAGE_SIZE) + 1
+    if studyPage > studyMaxPage
+        studyPage = studyMaxPage
+    endIf
+    oStudyPage = AddSliderOption("Page (of " + studyMaxPage + ")", studyPage, "{0}")
+    AddTextOption("Items studied", total, OPTION_FLAG_DISABLED)
+    AddHeaderOption("Item")
+    AddHeaderOption("Tempering")
+
+    int i = total - 1 - (studyPage - 1) * PAGE_SIZE
+    int shown = 0
+    while i >= 0 && shown < PAGE_SIZE
+        AddStudyRow(HEP_StudiedItems.GetAt(i))
+        i -= 1
+        shown += 1
+    endWhile
+EndFunction
+
+Function AddStudyRow(Form a_item)
+    if !a_item
+        return
+    endIf
+    int t = HEP_TrackedItems.Find(a_item)
+    if t < 0
+        AddTextOption(a_item.GetName(), "No longer tracked", OPTION_FLAG_DISABLED)
+        return
+    endIf
+    string value
+    if Plr().HasPerk(HEP_MasteryPerks.GetAt(t) as Perk)
+        value = "Mastered"
+    else
+        float need = (HEP_ThresholdGlobals.GetAt(t) as GlobalVariable).GetValue()
+        float have = (HEP_ProgressGlobals.GetAt(t) as GlobalVariable).GetValue()
+        float rate = 1.0
+        int s = HEP_SchematicItems.Find(a_item)
+        if s >= 0
+            if !Plr().HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
+                rate = HEP_UnknownPatternMultiplier
+            endIf
+        endIf
+        int hoursLeft = Math.Ceiling((need - have) * rate - 0.01)
+        if hoursLeft < 0
+            hoursLeft = 0
+        endIf
+        value = hoursLeft + " h left"
+        if rate > 1.0
+            value += " (no pattern)"
+        endIf
+    endIf
+    AddTextOption(a_item.GetName(), value, OPTION_FLAG_DISABLED)
+EndFunction
+
 Function ShowSettings()
     SetCursorFillMode(TOP_TO_BOTTOM)
-    AddHeaderOption("Smelter")
-    bool showOther = HEP_ShowOtherBreakdowns.GetValue() >= 1.0
-    oShowOther = AddToggleOption("Show other mods' breakdown recipes", showOther)
-    AddEmptyOption()
+    ; only filled when the patch adds smelter recipes and hides other mods' ones
+    if HEP_ShowOtherBreakdowns
+        AddHeaderOption("Smelter")
+        bool showOther = HEP_ShowOtherBreakdowns.GetValue() >= 1.0
+        oShowOther = AddToggleOption("Show other mods' breakdown recipes", showOther)
+        AddEmptyOption()
+    endIf
     AddHeaderOption("Recipe cache")
     oRescan = AddTextOption("Rescan all recipes", "Run", 0)
 
@@ -564,7 +658,12 @@ Event OnOptionMenuAccept(int option, int index)
 EndEvent
 
 Event OnOptionSliderOpen(int option)
-    if option == oPage
+    if option == oStudyPage
+        SetSliderDialogStartValue(studyPage)
+        SetSliderDialogDefaultValue(1)
+        SetSliderDialogRange(1, studyMaxPage)
+        SetSliderDialogInterval(1)
+    elseIf option == oPage
         SetSliderDialogStartValue(pageIdx)
         SetSliderDialogDefaultValue(1)
         SetSliderDialogRange(1, maxPage)
@@ -573,7 +672,10 @@ Event OnOptionSliderOpen(int option)
 EndEvent
 
 Event OnOptionSliderAccept(int option, float value)
-    if option == oPage
+    if option == oStudyPage
+        studyPage = value as int
+        ForcePageReset()
+    elseIf option == oPage
         pageIdx = value as int
         ForcePageReset()
     endIf

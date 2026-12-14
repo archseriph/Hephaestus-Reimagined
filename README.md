@@ -1,16 +1,21 @@
 # Hephaestus Reimagined - Crafting Overhaul
 
+Version 2.0.0
+
 So you want to actually *earn* the right to forge Daedric armor, huh? Good. You should.
 
-Hephaestus Reimagined is a Synthesis patcher that strips away your innate knowledge of every crafting recipe in the game and hands it back to you piece by piece — through schematics, loot, merchants, and the deeply satisfying act of dismantling things to figure out how they were made.
+Hephaestus Reimagined is a Synthesis patcher that strips away your innate knowledge of crafting recipes and hands it back to you piece by piece — through schematics, loot, merchants, and the deeply satisfying act of dismantling things to figure out how they were made.
 
 ## What it does
 
-- Removes default crafting and tempering knowledge from all items
-- Schematics for weapons, armor, and jewelry are found in loot or unlocked by breaking items down at a **smelter**
-- Food recipes are unlocked by recreating the dish at a **cooking pot**
-- Crafting knowledge must come first — you can't master tempering an item you don't know how to make
-- Unique items and artifacts skip the crafting gate and unlock tempering through bench study alone
+- Removes default crafting and tempering knowledge from temperable gear
+- Schematics are found in loot, or made by taking an item apart in the study satchel
+- Tempering is learned by deliberately studying an item for a number of hours
+- Studying something you don't know how to make takes twice as long
+- Daedric gear and artifacts take longer to study
+- Food and untemperable jewelry can be gated too (off by default)
+- Wigs are left alone (you can turn that off)
+- The vanilla blacksmithing tutorial still works
 - Works across SkyrimLE, SkyrimSE, SkyrimVR, Enderal, and the GOG edition
 
 The first time you stumble across a Dwarven Sword Schematic tucked in a chest you weren't even looking in — that's the moment. That's what this is for.
@@ -19,28 +24,73 @@ The first time you stumble across a Dwarven Sword Schematic tucked in a chest yo
 
 - [Synthesis](https://github.com/Mutagen-Modding/Synthesis)
 - [SKSE64](https://skse.silverlock.org/) (or the equivalent for your Skyrim release — SKSEVR, etc.)
-- A Skyrim installation. That's it. No base mod, no patches, no prerequisites to hunt down.
+- [SkyUI](https://www.nexusmods.com/skyrimspecialedition/mods/12604) (or SkyUI VR) for the recipe tracker menu
+- Optional: [Dylbills Papyrus Functions](https://www.nexusmods.com/skyrimspecialedition/mods/65410), which marks schematics for learned recipes as read
+
+No base mod, no patches.
 
 ## Installation
 
 1. Drop the `Data/Scripts/` folder from the download into your Skyrim `Data/` directory
 2. Open Synthesis and import the included `.synth` file — it'll pull the patcher straight from GitHub
-3. Run Synthesis as normal
+3. Adjust the settings if you like, then run Synthesis as normal
 
-After it finishes, open the generated patch in SSEEdit, find `HEP_MasteryQuest`, and in the **DNAM** section check the **Start Game Enabled** flag so the quest kicks off automatically.
+## Study or take apart
 
-That's it. No fussing around.
+You get a lesser power called **Study Item**. Cast it, put one item in the satchel and close it.
+
+**Study it** teaches you to temper the item. Choose how many hours to sit with it; the screen fades, time passes, and the item is back in your pack.
+
+- Progress is kept, so you can study an hour now and finish later. The **Tempering study** page of the mod menu lists what you've studied and how long is left.
+- Hours needed: half the number of schematics the item takes (rounded up), plus 1 hour for tier 3-4 materials, 2 for tier 5-6, 3 for tier 7, and 2 more for Daedric gear and artifacts. An iron sword takes 2 hours, a Daedric sword 10.
+- If the item has a schematic pattern you haven't learned yet, it takes twice as long.
+
+**Take it apart** destroys the item and hands you one schematic for it. Read the schematic to count it. The button only shows while you still have the pattern to learn, and you're asked before anything is destroyed. It works anywhere unless you turn on the smelter requirement.
+
+An enchanted version of an item works for both, and counts as the plain item.
+
+No smelter or cooking pot breakdown recipes are added. You can turn them on if you want them too; they take plain items only.
+
+You can't use the satchel in combat or while trespassing.
+
+If you'd rather learn to temper by carrying gear to a crafting bench, set **How tempering is studied** to bench visits. Each visit adds progress, craftable items need their recipe learned first, and there is no power or satchel: items are taken apart with smelter and cooking pot recipes.
+
+## Settings
+
+Everything here makes the patch touch more or less of your load order, or changes how hard the grind is.
+
+| Setting | What it does |
+| --- | --- |
+| **What is gated** | Turn crafting (schematics) or tempering (study) off separately. Tempering only gives a much smaller patch with no loot changes. |
+| **Studying to temper** | Timed study or bench visits, hours per schematic and per material tier, the Daedric and artifact extra, the unknown-pattern multiplier, whether tempering also needs the recipe, whether taking apart needs a smelter, and whether breakdown recipes are added as well. |
+| **Item types** | Weapons, armor, jewelry, food. Wigs are skipped by default. |
+| **Schematics in loot** | Turn loot injection off (breakdowns only), set the drop chance, and include gear that SkyPatcher or SPID hand out in game. |
+| **Balance** | How many schematics and how much study things take, and tiers for modded materials. |
+| **Original requirements** | Remove everything (default), remove only smithing perks, or keep everything and add the schematic on top. |
+| **Only patch these plugins / blacklists** | Narrow the patch to what you care about. |
+
+A schematic drops *alongside* its item, so the item itself keeps its normal drop odds.
+
+## Updating your patch
+
+You can run Synthesis again after changing your load order: the patch keeps the same FormIDs, so what your character has learned stays put. The recipe menu rescans by itself after you load a save.
+
+If you are coming from version 1.0.x, start this on a new character. The FormIDs from that version were not stable.
 
 ## Notes
 
 This is a Synthesis patcher, not a traditional ESP replacer. That means it reads your full load order and generates a patch on the fly — so it plays nicely with other mods that touch crafting recipes, as long as you run Synthesis after them.
 
+Gear handed out at runtime by SkyPatcher leveled list configs and SPID `_DISTR.ini` files is picked up. Keywords added by KID are not, so a material tier or unique flag that only KID provides won't count.
+
+On very large load orders the recipe menu tracks the first 3,840 schematics.
+
 If something looks wrong, check your load order first. It's always the load order.
 
 ## Smithing perks
 
-This mod replaces vanilla smithing perk gates entirely — schematics are the only thing standing between you and a recipe. That means the smithing perk tree does nothing for crafting out of the box. If you want those perk points to actually matter, pair this with a smithing overhaul that redirects smithing perks into bonuses like faster tempering progression, better output quality, or reduced material costs.
+By default this mod replaces vanilla smithing perk gates entirely — schematics are the only thing standing between you and a recipe. That means the smithing perk tree does nothing for crafting out of the box. If you want those perk points to matter, either set **Original requirements** to keep everything, or pair this with a smithing overhaul that redirects smithing perks into bonuses like faster tempering progression, better output quality, or reduced material costs.
 
 **Recommended pairing: [Forgemaster - Comprehensive Smithing Overhaul](https://www.nexusmods.com/skyrimspecialedition/mods/114767)**
 
-Forgemaster redesigns the perk tree around tempering progression and resource mastery, and introduces its own tome-based knowledge system. The two mods complement each other well — Forgemaster's tempering perks and Hephaestus' mastery system stack, so players need both to fully unlock tempering. Just know that Hephaestus' schematic system will override Forgemaster's crafting perk gates (schematics take priority). Run Synthesis after Forgemaster for the cleanest result.
+Forgemaster redesigns the perk tree around tempering progression and resource mastery, and introduces its own tome-based knowledge system. The two mods complement each other well — Forgemaster's tempering perks and Hephaestus' mastery system stack, so players need both to fully unlock tempering. Just know that with the default setting Hephaestus' schematic system will override Forgemaster's crafting perk gates (schematics take priority). Run Synthesis after Forgemaster for the cleanest result.

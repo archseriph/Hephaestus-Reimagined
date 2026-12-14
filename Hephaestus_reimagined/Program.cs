@@ -1,7 +1,10 @@
 using Mutagen.Bethesda;
 using Mutagen.Bethesda.FormKeys.SkyrimSE;
 using Mutagen.Bethesda.Plugins;
+using Mutagen.Bethesda.Plugins.Allocators;
 using Mutagen.Bethesda.Plugins.Aspects;
+using Mutagen.Bethesda.Plugins.Cache;
+using Mutagen.Bethesda.Plugins.Records;
 using Mutagen.Bethesda.Skyrim;
 using Mutagen.Bethesda.Synthesis;
 
@@ -22,14 +25,479 @@ namespace Hephaestus_reimagined
                 .Run(args);
         }
 
+        // Synthesis does not expose whether it handed the patch a FormID allocator, so look. If that ever stops
+        // working, assume it did: replacing the shared one would be worse than not adding our own.
+        private static bool HasAllocator(IPatcherState<ISkyrimMod, ISkyrimModGetter> state)
+        {
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic;
+            foreach (var type in state.GetType().GetInterfaces().Prepend(state.GetType()))
+                foreach (var property in type.GetProperties(any))
+                    if (property.Name.EndsWith("FormKeyAllocator", StringComparison.Ordinal))
+                        return property.GetValue(state) != null;
+            return true;
+        }
+
         private static bool IsBlacklisted(IItemGetter item)
         {
-            return settings.itemBlacklist.Contains(item)
+            return (settings.OnlyPlugins.Count > 0 && !settings.OnlyPlugins.Contains(item.FormKey.ModKey))
+                || settings.itemBlacklist.Contains(item)
                 || settings.PluginBlacklist.Contains(item.FormKey.ModKey);
+        }
+
+        // New records are named after the record they belong to, never after their position in the run: Synthesis
+        // (or the allocator below) gives the same EditorID the same FormID every time, so a save keeps what the
+        // player learned when the patch is run again with a different load order.
+        private static string IdFor(string prefix, FormKey key)
+        {
+            var plugin = new string(key.ModKey.FileName.String.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+            return $"{prefix}_{plugin}_{key.ID:X6}";
+        }
+
+        private static GlobalFloat NewGlobal(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, float value)
+        {
+            var global = new GlobalFloat(state.PatchMod.GetNextFormKey(editorId), SkyrimRelease.SkyrimSE)
+            {
+                EditorID = editorId,
+                Data = value,
+            };
+            state.PatchMod.Globals.Add(global);
+            return global;
+        }
+
+        private static bool IsJewelry(IItemGetter item)
+        {
+            if (item is not IArmorGetter armor) return false;
+            var flags = armor.BodyTemplate?.FirstPersonFlags ?? 0;
+            if ((flags & (BipedObjectFlag.Amulet | BipedObjectFlag.Ring | BipedObjectFlag.Circlet)) != 0) return true;
+            return armor.Keywords != null
+                && armor.Keywords.Any(k =>
+                    k.FormKey == Skyrim.Keyword.ArmorJewelry.FormKey
+                    || k.FormKey == Skyrim.Keyword.ClothingRing.FormKey
+                    || k.FormKey == Skyrim.Keyword.ClothingNecklace.FormKey
+                    || k.FormKey == Skyrim.Keyword.ClothingCirclet.FormKey);
+        }
+
+        // "Wig" as a word, or capitalised inside an editor ID (KSWigsAngels, nwsKat_Wig1)
+        private static readonly System.Text.RegularExpressions.Regex WigWord =
+            new(@"Wigs?(?![a-z])|(?i:(?<![a-z])wigs?(?![a-z]))|WIG");
+
+        // Hair pieces that never say "wig" are named "... Hair"; hoods and accessories often mention hair as well.
+        private static readonly System.Text.RegularExpressions.Regex HairWord =
+            new(@"(?i)(?<![a-z])hair(style|do)?s?(?![a-z])");
+        private static readonly System.Text.RegularExpressions.Regex HeadGearWord =
+            new(@"(?i)(?<![a-z])(hood|helm|helmet|hat|cap|mask|cowl|crown|circlet|tiara|band|pin|clip|ornament|ribbon|veil|horns?)(?![a-z])");
+
+        // Hoods and helmets sit on the hair slots too, so the slots alone are not enough: something has to say "wig" or "hair".
+        private static bool IsWig(IArmorGetter armor, ILinkCache cache)
+        {
+            const BipedObjectFlag hair = BipedObjectFlag.Hair | BipedObjectFlag.LongHair;
+            var flags = armor.BodyTemplate?.FirstPersonFlags ?? 0;
+            if ((flags & hair) == 0 || (flags & ~(hair | BipedObjectFlag.Ears)) != 0) return false;
+            var name = armor.Name?.String ?? string.Empty;
+            if (WigWord.IsMatch(name) || WigWord.IsMatch(armor.EditorID ?? string.Empty)) return true;
+            if (HairWord.IsMatch(name) && !HeadGearWord.IsMatch(name)) return true;
+            return armor.Keywords != null
+                && armor.Keywords.Any(k => cache.TryResolve<IKeywordGetter>(k.FormKey, out var keyword)
+                    && WigWord.IsMatch(keyword.EditorID ?? string.Empty));
+        }
+
+        private static bool IsTypeEnabled(IItemGetter item, ILinkCache cache)
+        {
+            var types = settings.ItemTypes;
+            if (types.SkipWigs && item is IArmorGetter maybeWig && IsWig(maybeWig, cache)) return false;
+            return item switch
+            {
+                IWeaponGetter => types.Weapons,
+                IIngestibleGetter => types.FoodAndDrink,
+                IArmorGetter => IsJewelry(item) ? types.Jewelry : types.Armor,
+                _ => true,
+            };
+        }
+
+        // An item with no tempering recipe is only worth tracking when the user asked for it to be gated.
+        private static bool GatedWithoutTempering(IItemGetter item)
+        {
+            if (item is IIngestibleGetter) return settings.ItemTypes.FoodAndDrink;
+            return settings.ItemTypes.JewelryWithoutTempering && IsJewelry(item);
+        }
+
+        private static ConditionFloat PerkCondition(FormKey perk, CompareOperator op = CompareOperator.GreaterThanOrEqualTo)
+        {
+            var data = new HasPerkConditionData() { RunOnType = Condition.RunOnType.Subject };
+            data.Perk = new FormLinkOrIndex<IPerkGetter>(data, perk);
+            data.Perk.Link.SetTo(perk);
+            return new ConditionFloat() { ComparisonValue = 1, CompareOperator = op, Data = data };
+        }
+
+        private static ConditionFloat GlobalCondition(FormKey global, float value, CompareOperator op)
+        {
+            var data = new GetGlobalValueConditionData() { RunOnType = Condition.RunOnType.Subject, RunOnTypeIndex = -1 };
+            data.Global = new FormLinkOrIndex<IGlobalGetter>(data, global);
+            data.Global.Link.SetTo(global);
+            return new ConditionFloat() { ComparisonValue = value, CompareOperator = op, Data = data };
+        }
+
+        // OR'd with the condition that follows it, so the vanilla blacksmithing tutorial is never blocked.
+        private static ConditionFloat TutorialBypass(int stage, CompareOperator op)
+        {
+            var data = new GetStageConditionData();
+            data.Quest = new FormLinkOrIndex<IQuestGetter>(data, Skyrim.Quest.TutorialBlacksmithing.FormKey);
+            data.Quest.Link.SetTo(Skyrim.Quest.TutorialBlacksmithing.FormKey);
+            return new ConditionFloat()
+            {
+                ComparisonValue = stage,
+                CompareOperator = op,
+                Data = data,
+                Flags = Condition.Flag.OR,
+            };
+        }
+
+        // Scripts are only told a save was loaded through an alias on the player (SkyUI menus need the same).
+        private static void AddPlayerAlias(Quest quest, QuestAdapter adapter, string scriptName, FormKey playerRef)
+        {
+            var alias = new QuestAlias()
+            {
+                ID = 0,
+                Type = QuestAlias.TypeEnum.Reference,
+                Name = "PlayerAlias",
+                Flags = 0,
+                VoiceTypes = new FormLinkNullable<IAliasVoiceTypeGetter>(FormKey.Null),
+            };
+            alias.ForcedReference.SetTo(playerRef);
+            quest.Aliases.Add(alias);
+            quest.NextAliasID = 1;
+
+            var fragment = new QuestFragmentAlias()
+            {
+                Property = new ScriptObjectProperty() { Alias = 0 },
+                Version = adapter.Version,
+                ObjectFormat = adapter.ObjectFormat,
+            };
+            fragment.Property.Object.SetTo(quest.FormKey);
+            fragment.Scripts.Add(new ScriptEntry() { Name = scriptName });
+            adapter.Aliases.Add(fragment);
+        }
+
+        // A condition added after an OR would silently become part of that OR group.
+        private static void CloseOrGroup(IList<Condition> conditions)
+        {
+            if (conditions.Count > 0)
+                conditions[^1].Flags &= ~Condition.Flag.OR;
+        }
+
+        private static bool RequiresSmithingPerk(Condition condition, HashSet<FormKey> smithingPerks)
+        {
+            if (condition is not ConditionFloat value || value.Data is not IHasPerkConditionDataGetter hasPerk)
+                return false;
+            if (!smithingPerks.Contains(hasPerk.Perk.Link.FormKey))
+                return false;
+            // only "has the perk" checks; "does not have it" checks hide duplicate recipes and must stay
+            return value.CompareOperator switch
+            {
+                CompareOperator.EqualTo or CompareOperator.GreaterThanOrEqualTo => value.ComparisonValue >= 1,
+                CompareOperator.NotEqualTo or CompareOperator.GreaterThan => value.ComparisonValue == 0,
+                _ => false,
+            };
+        }
+
+        // Removes whole OR groups, so what is left means the same as before minus the perk requirement.
+        private static void RemoveSmithingPerkConditions(IList<Condition> conditions, HashSet<FormKey> smithingPerks)
+        {
+            var kept = new List<Condition>();
+            var group = new List<Condition>();
+            for (int i = 0; i < conditions.Count; i++)
+            {
+                group.Add(conditions[i]);
+                if (conditions[i].Flags.HasFlag(Condition.Flag.OR) && i < conditions.Count - 1)
+                    continue;
+                if (!group.Any(c => RequiresSmithingPerk(c, smithingPerks)))
+                    kept.AddRange(group);
+                group.Clear();
+            }
+            conditions.Clear();
+            foreach (var condition in kept)
+                conditions.Add(condition);
+        }
+
+        // Applies the "original requirements" setting to a crafting recipe override.
+        private static void ApplyConditionMode(
+            ConstructibleObject cobj,
+            HashSet<FormKey> smithingPerks,
+            HashSet<FormKey> keepGlobals)
+        {
+            switch (settings.RecipeConditions)
+            {
+                case RecipeConditionMode.KeepAll:
+                    break;
+                case RecipeConditionMode.RemoveSmithingPerksOnly:
+                    RemoveSmithingPerkConditions(cobj.Conditions, smithingPerks);
+                    break;
+                default:
+                    var keptGlobals = cobj.Conditions
+                        .OfType<ConditionFloat>()
+                        .Where(c => c.Data is IGetGlobalValueConditionDataGetter g && keepGlobals.Contains(g.Global.Link.FormKey))
+                        .Select(c => (c.ComparisonValue, c.CompareOperator, ((IGetGlobalValueConditionDataGetter)c.Data).Global.Link.FormKey))
+                        .ToList();
+                    cobj.Conditions.Clear();
+                    foreach (var (value, op, global) in keptGlobals)
+                        cobj.Conditions.Add(GlobalCondition(global, value, op));
+                    break;
+            }
+            CloseOrGroup(cobj.Conditions);
+        }
+
+        // Every perk in the Smithing tree (an overhaul's replacement tree included) plus their further ranks.
+        private static HashSet<FormKey> FindSmithingPerks(IPatcherState<ISkyrimMod, ISkyrimModGetter> state)
+        {
+            var perks = new HashSet<FormKey>(settings.ExtraSmithingPerks.Select(p => p.FormKey));
+            void Add(FormKey key)
+            {
+                while (!key.IsNull && perks.Add(key))
+                {
+                    if (!state.LinkCache.TryResolve<IPerkGetter>(key, out var perk)) return;
+                    key = perk.NextPerk.FormKeyNullable ?? FormKey.Null;
+                }
+            }
+            if (state.LinkCache.TryResolve<IActorValueInformationGetter>(Skyrim.ActorValueInformation.AVSmithing.FormKey, out var smithing))
+                foreach (var node in smithing.PerkTree)
+                    Add(node.Perk.FormKey);
+            foreach (var key in perks.ToList())
+            {
+                if (state.LinkCache.TryResolve<IPerkGetter>(key, out var perk))
+                    Add(perk.NextPerk.FormKeyNullable ?? FormKey.Null);
+            }
+            return perks;
+        }
+
+        private static ScriptObjectProperty ObjectProperty(string name, FormKey key) => new()
+        {
+            Name = name,
+            Flags = ScriptProperty.Flag.Edited,
+            Object = new FormLink<ISkyrimMajorRecordGetter>(key),
+        };
+
+        // The window that asks how long to study. Its hour buttons hide once fewer hours than that are left; Show()
+        // still reports a button by its position in this list, so button n means n hours.
+        private static Message NewStudyMessage(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, string text, FormKey hoursLeft)
+        {
+            const int hourButtons = 7;
+            var message = state.PatchMod.Messages.AddNew(editorId);
+            message.Name = "Study";
+            message.Description = text;
+            message.Flags = Message.Flag.MessageBox;
+            message.MenuButtons.Add(new MessageButton() { Text = "Not now" });
+            for (int hours = 1; hours <= hourButtons; hours++)
+            {
+                var button = new MessageButton() { Text = hours == 1 ? "1 hour" : $"{hours} hours" };
+                button.Conditions.Add(GlobalCondition(hoursLeft, hours, CompareOperator.GreaterThanOrEqualTo));
+                message.MenuButtons.Add(button);
+            }
+            message.MenuButtons.Add(new MessageButton() { Text = "Until finished" });
+            return message;
+        }
+
+        // The satchel: a lesser power, a container that takes one item, the two windows, and the quest that runs them.
+        private static void AddTimedStudy(
+            IPatcherState<ISkyrimMod, ISkyrimModGetter> state,
+            FormKey playerRef,
+            IEnumerable<(string Name, FormKey Key)> lists,
+            FormKey studied)
+        {
+            var mod = state.PatchMod;
+            var hoursLeft = NewGlobal(state, "HEP_StudyRemaining", 0f);
+
+            var known = NewStudyMessage(state, "HEP_StudyMessage",
+                "You know how this is made. Work out how to improve it.\n\nStudy still needed: %.0f of %.0f hours.\nHow long do you study?",
+                hoursLeft.FormKey);
+            var unknown = NewStudyMessage(state, "HEP_StudyMessageUnknown",
+                "You do not know how this is made, so studying it takes longer.\n\nStudy still needed: %.0f of %.0f hours.\nHow long do you study?",
+                hoursLeft.FormKey);
+
+            // asked when the item can be taken apart; button numbers are what Show() reports
+            var canStudy = NewGlobal(state, "HEP_CanStudy", 0f);
+            var action = mod.Messages.AddNew("HEP_ActionMessage");
+            action.Name = "Study";
+            action.Description = "What will you do with it?\n\nTaking it apart destroys it and gives you one schematic.";
+            action.Flags = Message.Flag.MessageBox;
+            action.MenuButtons.Add(new MessageButton() { Text = "Not now" });
+            var studyButton = new MessageButton() { Text = "Study it" };
+            studyButton.Conditions.Add(GlobalCondition(canStudy.FormKey, 1f, CompareOperator.EqualTo));
+            action.MenuButtons.Add(studyButton);
+            action.MenuButtons.Add(new MessageButton() { Text = "Take it apart" });
+
+            // only used when taking apart needs a smelter
+            var smelters = mod.FormLists.AddNew("HEP_Smelters");
+            if (settings.Study.TakeApartNeedsSmelter)
+                foreach (var furniture in state.LoadOrder.PriorityOrder.Furniture().WinningOverrides())
+                    if (furniture.Keywords?.Any(k => k.FormKey == Skyrim.Keyword.CraftingSmelter.FormKey) == true)
+                        smelters.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(furniture.FormKey));
+
+            var quest = mod.Quests.AddNew("HEP_StudyQuest");
+            quest.Name = "Hephaestus Study";
+            quest.Flags = Quest.Flag.StartGameEnabled;
+            quest.Priority = 0;
+
+            var effect = mod.MagicEffects.AddNew("HEP_StudyEffect");
+            effect.Name = "Study Item";
+            effect.Flags = MagicEffect.Flag.NoArea | MagicEffect.Flag.NoDuration | MagicEffect.Flag.NoMagnitude;
+            effect.Archetype = new MagicEffectArchetype(MagicEffectArchetype.TypeEnum.Script);
+            effect.CastType = CastType.FireAndForget;
+            effect.TargetType = TargetType.Self;
+            effect.Description = "Put one item in the satchel to study it or take it apart.";
+            var powerScript = new ScriptEntry() { Name = "HEP_StudyPower" };
+            powerScript.Properties.Add(ObjectProperty("StudyQuest", quest.FormKey));
+            var effectAdapter = new VirtualMachineAdapter();
+            effectAdapter.Scripts.Add(powerScript);
+            effect.VirtualMachineAdapter = effectAdapter;
+
+            var power = mod.Spells.AddNew("HEP_StudySpell");
+            power.Name = "Study Item";
+            power.Description = "Put one item in the satchel to study it or take it apart.";
+            power.Type = SpellType.LesserPower;
+            power.CastType = CastType.FireAndForget;
+            power.TargetType = TargetType.Self;
+            power.EquipmentType.SetTo(Skyrim.EquipType.Voice);
+            var powerEffect = new Effect() { Data = new EffectData() };
+            powerEffect.BaseEffect.SetTo(effect);
+            power.Effects.Add(powerEffect);
+
+            var satchel = mod.Containers.AddNew("HEP_StudySatchel");
+            satchel.Name = "Study Satchel";
+            satchel.ObjectBounds = new ObjectBounds()
+            {
+                First = new Noggog.P3Int16(-12, -12, 0),
+                Second = new Noggog.P3Int16(12, 12, 20),
+            };
+            satchel.Model = new Model() { File = @"Clutter\Containers\Satchel.nif" };
+            satchel.OpenSound.SetTo(FormKey.Factory("03DE35:Skyrim.esm"));
+            satchel.CloseSound.SetTo(FormKey.Factory("03DE39:Skyrim.esm"));
+            var satchelAdapter = new VirtualMachineAdapter();
+            satchelAdapter.Scripts.Add(new ScriptEntry() { Name = "HEP_StudySatchel" });
+            satchel.VirtualMachineAdapter = satchelAdapter;
+
+            var script = new ScriptEntry() { Name = "HEP_Study" };
+            foreach (var (name, key) in lists)
+                script.Properties.Add(ObjectProperty(name, key));
+            script.Properties.Add(ObjectProperty("HEP_StudiedItems", studied));
+            script.Properties.Add(ObjectProperty("HEP_StudyRemaining", hoursLeft.FormKey));
+            script.Properties.Add(new ScriptFloatProperty()
+            {
+                Name = "HEP_UnknownPatternMultiplier",
+                Flags = ScriptProperty.Flag.Edited,
+                Data = Math.Max(1f, settings.Study.UnknownPatternMultiplier),
+            });
+            script.Properties.Add(ObjectProperty("HEP_StudySpell", power.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_StudySatchelBase", satchel.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_StudyMessage", known.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_StudyMessageUnknown", unknown.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_ActionMessage", action.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_CanStudy", canStudy.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_Smelters", smelters.FormKey));
+            script.Properties.Add(new ScriptBoolProperty()
+            {
+                Name = "HEP_NeedsSmelter",
+                Flags = ScriptProperty.Flag.Edited,
+                Data = settings.Study.TakeApartNeedsSmelter,
+            });
+            script.Properties.Add(ObjectProperty("FadeOut", FormKey.Factory("0F756D:Skyrim.esm")));
+            script.Properties.Add(ObjectProperty("FadeHold", FormKey.Factory("0F756E:Skyrim.esm")));
+            script.Properties.Add(ObjectProperty("FadeIn", FormKey.Factory("0F756F:Skyrim.esm")));
+            script.Properties.Add(ObjectProperty("GameHour", FormKey.Factory("000038:Skyrim.esm")));
+            script.Properties.Add(ObjectProperty("PlayerRef", playerRef));
+
+            var adapter = new QuestAdapter();
+            adapter.Scripts.Add(script);
+            AddPlayerAlias(quest, adapter, "HEP_LoadAlias", playerRef);
+            quest.VirtualMachineAdapter = adapter;
+        }
+
+        // Enchanted versions are separate items built on a base item's template, and are tempered with the base item's
+        // recipe, so the satchel treats one as its base, both to study and to take apart. Weapons are looked up in game (SKSE knows their template). Armor has
+        // no such lookup, but an enchanted piece is drawn with its base's armor addon, so one entry per addon covers all
+        // of them; the versions that rule would get wrong are listed one by one.
+        private static void AddStudyVariants(
+            IPatcherState<ISkyrimMod, ISkyrimModGetter> state,
+            HashSet<FormKey> bases,
+            HashSet<FormKey> withSchematic,
+            FormList variants,
+            FormList variantBases,
+            FormList addons,
+            FormList addonBases)
+        {
+            var found = new List<(FormKey Item, FormKey Base, FormKey Addon, bool Enchanted)>();
+            foreach (var armor in state.LoadOrder.PriorityOrder.Armor().WinningOverrides())
+                if (armor.TemplateArmor.FormKeyNullable is { } template && bases.Contains(template) && !withSchematic.Contains(armor.FormKey))
+                    found.Add((
+                        armor.FormKey,
+                        template,
+                        armor.Armature.Count > 0 ? armor.Armature[0].FormKey : FormKey.Null,
+                        !armor.ObjectEffect.IsNull));
+
+            // where several bases share an addon, the one with the most versions keeps it
+            var addonBase = found
+                .Where(v => v.Enchanted && !v.Addon.IsNull)
+                .GroupBy(v => v.Addon)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.GroupBy(v => v.Base)
+                        .OrderByDescending(b => b.Count())
+                        .ThenBy(b => b.Key.ToString(), StringComparer.Ordinal)
+                        .First().Key);
+
+            var entries = addonBase.Select(a => (Key: a.Key, Base: a.Value, ByAddon: true))
+                .Concat(found
+                    .Where(v => !v.Enchanted || !addonBase.TryGetValue(v.Addon, out var shared) || shared != v.Base)
+                    .Select(v => (Key: v.Item, v.Base, ByAddon: false)));
+
+            // A plugin can only name 254 masters. Plugins the patch already needs cost nothing; others are added while
+            // there is room to spare.
+            var masters = state.PatchMod.EnumerateFormLinks().Select(l => l.FormKey.ModKey)
+                .Concat(state.PatchMod.EnumerateMajorRecords().Select(r => r.FormKey.ModKey))
+                .Where(m => m != state.PatchMod.ModKey)
+                .ToHashSet();
+            int skipped = 0;
+            foreach (var (key, template, byAddon) in entries
+                .OrderBy(e => masters.Contains(e.Key.ModKey) ? 0 : 1)
+                .ThenBy(e => e.Key.ToString(), StringComparer.Ordinal))
+            {
+                if (!masters.Contains(key.ModKey))
+                {
+                    if (masters.Count >= 250)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    masters.Add(key.ModKey);
+                }
+                (byAddon ? addons : variants).Items.Add(new FormLink<ISkyrimMajorRecordGetter>(key));
+                (byAddon ? addonBases : variantBases).Items.Add(new FormLink<ISkyrimMajorRecordGetter>(template));
+            }
+            if (skipped > 0)
+                Console.WriteLine($"Left {skipped} enchanted armor entries out of the study list: the patch is near the limit of 254 masters.");
         }
 
         private static void RunPatch(IPatcherState<ISkyrimMod, ISkyrimModGetter> state)
         {
+            // Synthesis normally supplies an allocator that keeps FormIDs stable. Run without one, keep our own.
+            TextFileFormKeyAllocator? ownAllocator = null;
+            bool hasAllocator = HasAllocator(state);
+            if (!hasAllocator && !string.IsNullOrEmpty(state.ExtraSettingsDataPath))
+            {
+                Directory.CreateDirectory(state.ExtraSettingsDataPath);
+                ownAllocator = new TextFileFormKeyAllocator(
+                    state.PatchMod,
+                    Path.Combine(state.ExtraSettingsDataPath, "FormKeys.txt"),
+                    preload: true,
+                    new System.IO.Abstractions.FileSystem());
+                state.PatchMod.SetAllocator(ownAllocator);
+            }
+            else if (!hasAllocator)
+            {
+                Console.WriteLine("WARNING: no place to remember FormIDs. Running the patch again can scramble learned recipes in existing saves.");
+            }
+
             Console.WriteLine(string.Empty);
             Console.WriteLine("=================================================");
             Console.WriteLine("Building caches...");
@@ -104,7 +572,17 @@ namespace Hephaestus_reimagined
                 }
             }
 
-            Console.WriteLine("Finding craftable items with tempering recipes...");
+            var runtime = new RuntimeDistribution(
+                state.LinkCache,
+                state.LoadOrder.PriorityOrder.LeveledItem().WinningOverrides());
+            if (settings.Loot.IncludeRuntimeDistribution)
+            {
+                runtime.Read(state.DataFolderPath);
+                Console.WriteLine($"Runtime distribution: read {runtime.FilesRead} SkyPatcher/SPID files, {runtime.Obtainable.Count} distinct records handed out, "
+                    + $"{runtime.ListAdditions.Count} leveled lists added to{(runtime.Unresolved > 0 ? $", {runtime.Unresolved} entries not found in this load order" : string.Empty)}.");
+            }
+
+            Console.WriteLine("Finding craftable items...");
 
             // Enumerate crafting COBJs: items must have a matching bench AND a tempering recipe
             var itemCOBJs = new Dictionary<FormKey, List<FormKey>>();
@@ -117,11 +595,12 @@ namespace Hephaestus_reimagined
                 )
                     continue;
 
-                if (IsBlacklisted(createdItem))
+                if (createdItem is not IItemGetter craftedItem || IsBlacklisted(craftedItem) || !IsTypeEnabled(craftedItem, state.LinkCache))
                     continue;
 
-                // Only track items that can be tempered
-                if (!temperCOBJsCache.ContainsKey(createdItem.FormKey))
+                // Items that can be tempered, plus whatever the user asked to gate without tempering
+                if (!temperCOBJsCache.ContainsKey(craftedItem.FormKey)
+                        && (!settings.Gates.Crafting || !GatedWithoutTempering(craftedItem)))
                     continue;
 
                 if (!itemCOBJs.ContainsKey(createdItem.FormKey))
@@ -140,7 +619,7 @@ namespace Hephaestus_reimagined
                 if (!state.LinkCache.TryResolve<IItemGetter>(itemFormKey, out var uncraftableItem))
                     continue;
 
-                if (IsBlacklisted(uncraftableItem))
+                if (!settings.Gates.Tempering || IsBlacklisted(uncraftableItem) || !IsTypeEnabled(uncraftableItem, state.LinkCache))
                     continue;
 
                 itemCOBJs[itemFormKey] = new List<FormKey>();
@@ -149,51 +628,89 @@ namespace Hephaestus_reimagined
             Console.WriteLine($"Found {itemCOBJs.Count} items total. Creating mastery records...");
             Console.WriteLine(string.Empty);
 
-            // Create the 4 parallel FormLists
             // Synthesis can hand this patch a fresh ID counter that starts at 0, and local ID 0 is the null form: the first
-            // record (HEP_TrackedItems) then binds as "nullptr form". Skip past the reserved low range before creating anything.
-            while (state.PatchMod.NextFormID < 0x800)
-                state.PatchMod.GetNextFormKey();
+            // record would bind as "nullptr form". Start above the reserved low range.
+            // With our own allocator the IDs also get a range of their own: in a Synthesis group it cannot know which
+            // IDs an earlier patcher is using in the same plugin.
+            state.PatchMod.NextFormID = Math.Max(state.PatchMod.NextFormID, ownAllocator != null ? 0x100000u : 0x800u);
 
             // Globals whose GetGlobalValue conditions survive the condition clear on crafting recipes.
             var keepGlobals = new HashSet<FormKey>(settings.KeepGlobalConditions.Select(g => g.FormKey));
             if (settings.KeepPoEDragonbloodGate)
                 keepGlobals.Add(FormKey.Factory("014C67:PathsOfEmpyrean.esp")); // IWP_GLO_SMITH_DragonbloodMasterworkActive
 
-            var trackedItemsList = state.PatchMod.FormLists.AddNew();
-            trackedItemsList.EditorID = "HEP_TrackedItems";
+            var smithingPerks = settings.RecipeConditions == RecipeConditionMode.RemoveSmithingPerksOnly
+                ? FindSmithingPerks(state)
+                : new HashSet<FormKey>();
 
-            var masteryPerksList = state.PatchMod.FormLists.AddNew();
-            masteryPerksList.EditorID = "HEP_MasteryPerks";
+            FormList NewList(string editorId) => state.PatchMod.FormLists.AddNew(editorId);
 
-            var progressGlobalsList = state.PatchMod.FormLists.AddNew();
-            progressGlobalsList.EditorID = "HEP_ProgressGlobals";
+            bool satchelPower = settings.Study.Style == TemperStudyStyle.TimedStudy
+                && (settings.Gates.Tempering || settings.Gates.Crafting);
+            bool timedStudy = satchelPower && settings.Gates.Tempering;
+            // the satchel takes things apart itself; without it the bench recipes are the only way
+            bool breakdownRecipes = !satchelPower || settings.Study.BreakdownRecipes;
+
+            var trackedItemsList = NewList("HEP_TrackedItems");
+            var masteryPerksList = NewList("HEP_MasteryPerks");
+            var progressGlobalsList = NewList("HEP_ProgressGlobals");
 
             // 0x14 is the player REFERENCE (what an Actor property needs); Skyrim.Npc.Player (0x7) is the base NPC_ and fails to bind.
             var PlayerRefKey = FormKey.Factory("000014:Skyrim.esm");
-            var thresholdGlobalsList = state.PatchMod.FormLists.AddNew();
-            thresholdGlobalsList.EditorID = "HEP_ThresholdGlobals";
+            var thresholdGlobalsList = NewList("HEP_ThresholdGlobals");
 
             // Schematic registry (parallel lists, one entry per craftable item that has a schematic).
             // The MCM reads these; nothing else links a schematic book to its progress/threshold/perk.
-            var schematicItemsList = state.PatchMod.FormLists.AddNew();
-            schematicItemsList.EditorID = "HEP_SchematicItems";
-            var schematicBooksList = state.PatchMod.FormLists.AddNew();
-            schematicBooksList.EditorID = "HEP_SchematicBooks";
-            var schematicProgressList = state.PatchMod.FormLists.AddNew();
-            schematicProgressList.EditorID = "HEP_SchematicProgress";
-            var schematicThresholdList = state.PatchMod.FormLists.AddNew();
-            schematicThresholdList.EditorID = "HEP_SchematicThreshold";
-            var schematicPerksList = state.PatchMod.FormLists.AddNew();
-            schematicPerksList.EditorID = "HEP_SchematicPerks";
+            var schematicItemsList = NewList("HEP_SchematicItems");
+            var schematicBooksList = NewList("HEP_SchematicBooks");
+            var schematicProgressList = NewList("HEP_SchematicProgress");
+            var schematicThresholdList = NewList("HEP_SchematicThreshold");
+            var schematicPerksList = NewList("HEP_SchematicPerks");
 
             // 0 = other mods' smelter breakdown recipes are hidden where a schematic breakdown exists; the MCM flips it.
-            var showOtherBreakdowns = new GlobalFloat(state.PatchMod.GetNextFormKey(), SkyrimRelease.SkyrimSE);
-            showOtherBreakdowns.EditorID = "HEP_ShowOtherBreakdowns";
-            showOtherBreakdowns.Data = 0.0f;
-            state.PatchMod.Globals.Add(showOtherBreakdowns);
+            var showOtherBreakdowns = NewGlobal(state, "HEP_ShowOtherBreakdowns", 0.0f);
             // item FormKey -> its crafting unlock perk (used to hide breakdowns once the pattern is learned)
             var breakdownPerks = new Dictionary<FormKey, FormKey>();
+            // item FormKey -> schematic book, for items whose schematic may be placed in loot
+            var lootBooks = new Dictionary<FormKey, FormKey>();
+
+            // Loot: the item's entry is pointed at a small "use all" list holding the item and, at the drop chance, its
+            // schematic. The original list keeps its size and every item keeps its odds.
+            int dropChance = Math.Clamp(settings.Loot.DropChancePercent, 0, 100);
+            bool injectLoot = settings.Loot.AddSchematicsToLoot && dropChance > 0;
+            var chanceNone = new Noggog.Percent((100 - dropChance) / 100.0);
+            var wrappers = new Dictionary<(FormKey Item, short Count), FormKey>();
+            var chanceLists = new Dictionary<FormKey, FormKey>();
+            int entriesWithExtraData = 0;
+
+            LeveledItemEntry Entry(FormKey reference, short count) => new()
+            {
+                Data = new LeveledItemEntryData()
+                {
+                    Reference = new FormLink<IItemGetter>(reference),
+                    Level = 1,
+                    Count = count,
+                }
+            };
+
+            FormKey DropOf(FormKey item, FormKey book)
+            {
+                if (dropChance >= 100) return book;
+                if (chanceLists.TryGetValue(book, out var existing)) return existing;
+                var list = state.PatchMod.LeveledItems.AddNew(IdFor("HEP_Drop", item));
+                list.ChanceNone = chanceNone;
+                list.Entries = new() { Entry(book, 1) };
+                return chanceLists[book] = list.FormKey;
+            }
+
+            FormKey WrapperFor(FormKey item, short count, FormKey book)
+            {
+                if (wrappers.TryGetValue((item, count), out var existing)) return existing;
+                var list = state.PatchMod.LeveledItems.AddNew(IdFor($"HEP_Loot{count}", item));
+                list.Flags = LeveledItem.Flag.UseAll;
+                list.Entries = new() { Entry(item, count), Entry(DropOf(item, book), 1) };
+                return wrappers[(item, count)] = list.FormKey;
+            }
 
             // Process each item
             foreach (var (createdItemFormKey, cobjFormKeys) in itemCOBJs)
@@ -213,12 +730,13 @@ namespace Hephaestus_reimagined
 
                 // Faction keyword check
                 bool isFactionItem =
-                    settings.FactionKeywords.Count > 0
+                    settings.Gates.Crafting
+                    && settings.FactionKeywords.Count > 0
                     && createdItemKeywords.Keywords != null
                     && settings.FactionKeywords.Any(fkw =>
                         createdItemKeywords.Keywords.Any(kw => kw.FormKey == fkw.FormKey));
 
-                if (isFactionItem && !lvliCache.ContainsKey(createdItemFormKey))
+                if (isFactionItem && !lvliCache.ContainsKey(createdItemFormKey) && !runtime.Obtainable.Contains(createdItemFormKey))
                 {
                     // Not obtainable in the world — permanently hide from the crafting table
                     foreach (var craftingCobjFormKey in cobjFormKeys)
@@ -227,22 +745,18 @@ namespace Hephaestus_reimagined
                             craftingCobjFormKey, out var craftingCobj))
                             continue;
                         var modifiedCraftingCOBJ = state.PatchMod.ConstructibleObjects.GetOrAddAsOverride(craftingCobj);
-                        if (!settings.KeepVanillaCraftingConditions)
-                            modifiedCraftingCOBJ.Conditions.Clear();
-                        var blockedPerk = state.PatchMod.Perks.AddNew();
-                        blockedPerk.EditorID = $"HEP_FactionBlocked_{objEditorID}";
-                        blockedPerk.Name = $"[Faction Locked] {objName}";
-                        blockedPerk.NumRanks = 1; // Actor.AddPerk silently refuses a perk with 0 ranks that is not Playable
-                        blockedPerk.Playable = true;
-                        var blockCond = new HasPerkConditionData() { RunOnType = Condition.RunOnType.Subject };
-                        blockCond.Perk = new FormLinkOrIndex<IPerkGetter>(blockCond, blockedPerk.FormKey);
-                        blockCond.Perk.Link.SetTo(blockedPerk.FormKey);
-                        modifiedCraftingCOBJ.Conditions.Add(new ConditionFloat()
+                        ApplyConditionMode(modifiedCraftingCOBJ, smithingPerks, keepGlobals);
+                        // never granted to anyone: one perk per item is enough for all its recipes
+                        var blockedId = IdFor("HEP_FactionBlocked", createdItemFormKey);
+                        var blockedPerk = state.PatchMod.Perks.FirstOrDefault(p => p.EditorID == blockedId);
+                        if (blockedPerk == null)
                         {
-                            ComparisonValue = 1,
-                            CompareOperator = CompareOperator.GreaterThanOrEqualTo,
-                            Data = blockCond,
-                        });
+                            blockedPerk = state.PatchMod.Perks.AddNew(blockedId);
+                            blockedPerk.Name = $"[Faction Locked] {objName}";
+                            blockedPerk.NumRanks = 1; // Actor.AddPerk silently refuses a perk with 0 ranks that is not Playable
+                            blockedPerk.Playable = true;
+                        }
+                        modifiedCraftingCOBJ.Conditions.Add(PerkCondition(blockedPerk.FormKey));
                         if (settings.ShowDebugLogs)
                             Console.WriteLine($"  Faction locked (not in loot): {objName}");
                     }
@@ -297,87 +811,65 @@ namespace Hephaestus_reimagined
                         )
                     );
 
-                float threshold = GenData.GetMasteryThreshold(createdItemKeywords, objType, isUnique);
+                float threshold = timedStudy
+                    ? GenData.GetStudyHours(
+                        createdItemKeywords,
+                        objType,
+                        GenData.GetSchematicComplexity(createdItem, createdItemKeywords, objType, settings.Balance),
+                        isUnique || createdItemKeywords.Keywords?.Any(k => k.FormKey == Skyrim.Keyword.DaedricArtifact.FormKey) == true,
+                        settings.Balance,
+                        settings.Study)
+                    : GenData.GetMasteryThreshold(createdItemKeywords, objType, isUnique, settings.Balance);
+                bool hasTempering = settings.Gates.Tempering && temperCOBJsCache.ContainsKey(createdItemFormKey);
 
                 if (settings.ShowDebugLogs)
                     Console.WriteLine(
-                        $"  Tier threshold: {threshold}{(isUnique ? " (unique ×2)" : string.Empty)}"
+                        timedStudy
+                            ? $"  Study hours: {threshold}"
+                            : $"  Tier threshold: {threshold}{(isUnique ? " (unique ×2)" : string.Empty)}"
                     );
 
-                // Mastery system: all items tracked for bench-visit tempering unlock
-                var masteryPerk = state.PatchMod.Perks.AddNew();
-                masteryPerk.EditorID = $"HEP_Mastered_{objEditorID}";
-                masteryPerk.Name = $"Mastered: {objName}";
-                masteryPerk.NumRanks = 1; // Actor.AddPerk silently refuses a perk with 0 ranks that is not Playable
-                masteryPerk.Playable = true;
+                // Mastery system: temperable items are tracked for the study-to-temper unlock
+                Perk? masteryPerk = null;
+                if (hasTempering)
+                {
+                    masteryPerk = state.PatchMod.Perks.AddNew(IdFor("HEP_Mastered", createdItemFormKey));
+                    masteryPerk.Name = $"Mastered: {objName}";
+                    masteryPerk.NumRanks = 1; // Actor.AddPerk silently refuses a perk with 0 ranks that is not Playable
+                    masteryPerk.Playable = true;
 
-                var progressGlobal = new GlobalFloat(
-                    state.PatchMod.GetNextFormKey(),
-                    SkyrimRelease.SkyrimSE
-                );
-                progressGlobal.EditorID = $"HEP_Progress_{objEditorID}";
-                progressGlobal.Data = 0.0f;
-                state.PatchMod.Globals.Add(progressGlobal);
+                    // different records per study style: a save keeps global values, and visits are not hours
+                    var progressGlobal = NewGlobal(state, IdFor(timedStudy ? "HEP_StudyDone" : "HEP_Progress", createdItemFormKey), 0.0f);
+                    var thresholdGlobal = NewGlobal(state, IdFor(timedStudy ? "HEP_StudyHours" : "HEP_Threshold", createdItemFormKey), threshold);
 
-                var thresholdGlobal = new GlobalFloat(
-                    state.PatchMod.GetNextFormKey(),
-                    SkyrimRelease.SkyrimSE
-                );
-                thresholdGlobal.EditorID = $"HEP_Threshold_{objEditorID}";
-                thresholdGlobal.Data = threshold;
-                state.PatchMod.Globals.Add(thresholdGlobal);
+                    trackedItemsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(createdItemFormKey));
+                    masteryPerksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(masteryPerk.FormKey));
+                    progressGlobalsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(progressGlobal.FormKey));
+                    thresholdGlobalsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(thresholdGlobal.FormKey));
+                }
 
-                trackedItemsList.Items.Add(
-                    new FormLink<ISkyrimMajorRecordGetter>(createdItemFormKey)
-                );
-                masteryPerksList.Items.Add(
-                    new FormLink<ISkyrimMajorRecordGetter>(masteryPerk.FormKey)
-                );
-                progressGlobalsList.Items.Add(
-                    new FormLink<ISkyrimMajorRecordGetter>(progressGlobal.FormKey)
-                );
-                thresholdGlobalsList.Items.Add(
-                    new FormLink<ISkyrimMajorRecordGetter>(thresholdGlobal.FormKey)
-                );
-
-                // Crafting gate: craftable items also require schematic unlock before tempering
+                // Crafting gate: craftable items need their schematics
                 Perk? craftingUnlockPerk = null;
 
-                if (cobjFormKeys.Count > 0)
+                if (settings.Gates.Crafting && cobjFormKeys.Count > 0)
                 {
-                    int complexity = GenData.GetSchematicComplexity(createdItem, createdItemKeywords, objType);
+                    int complexity = GenData.GetSchematicComplexity(createdItem, createdItemKeywords, objType, settings.Balance);
 
                     if (settings.ShowDebugLogs)
                         Console.WriteLine($"  Crafting complexity: {complexity} schematics required");
 
                     // Create crafting unlock perk (condition flag on crafting COBJs)
-                    var craftingPerk = state.PatchMod.Perks.AddNew();
-                    craftingPerk.EditorID = $"HEP_CraftingUnlocked_{objEditorID}";
+                    var craftingPerk = state.PatchMod.Perks.AddNew(IdFor("HEP_CraftingUnlocked", createdItemFormKey));
                     craftingPerk.Name = $"Recipe: {objName}";
                     craftingPerk.NumRanks = 1; // Actor.AddPerk silently refuses a perk with 0 ranks that is not Playable
                     craftingPerk.Playable = true;
 
-                    // Create crafting progress global (counts schematics studied)
-                    var craftingProgress = new GlobalFloat(
-                        state.PatchMod.GetNextFormKey(),
-                        SkyrimRelease.SkyrimSE
-                    );
-                    craftingProgress.EditorID = $"HEP_CraftingProgress_{objEditorID}";
-                    craftingProgress.Data = 0.0f;
-                    state.PatchMod.Globals.Add(craftingProgress);
-
-                    // Create crafting threshold global (stores complexity score 2–11)
-                    var craftingThreshold = new GlobalFloat(
-                        state.PatchMod.GetNextFormKey(),
-                        SkyrimRelease.SkyrimSE
-                    );
-                    craftingThreshold.EditorID = $"HEP_CraftingThreshold_{objEditorID}";
-                    craftingThreshold.Data = (float)complexity;
-                    state.PatchMod.Globals.Add(craftingThreshold);
+                    // Create crafting progress global (counts schematics studied) and its threshold (the complexity score)
+                    var craftingProgress = NewGlobal(state, IdFor("HEP_CraftingProgress", createdItemFormKey), 0.0f);
+                    var craftingThreshold = NewGlobal(state, IdFor("HEP_CraftingThreshold", createdItemFormKey), complexity);
 
                     // Create schematic book with script properties
-                    var schematicBook = state.PatchMod.Books.AddNew();
-                    schematicBook.EditorID = $"HEP_Schematic_{objEditorID}";
+                    var schematicBook = state.PatchMod.Books.AddNew(IdFor("HEP_Schematic", createdItemFormKey));
                     schematicBook.Name = $"Schematic: {objName} [needs {complexity}]";
                     schematicBook.BookText = new Mutagen.Bethesda.Strings.TranslatedString(
                         Mutagen.Bethesda.Strings.Language.English,
@@ -424,43 +916,46 @@ namespace Hephaestus_reimagined
                     bookAdapter.Scripts.Add(schematicScript);
                     schematicBook.VirtualMachineAdapter = bookAdapter;
 
-                    // Breakdown COBJ: 1× base item at smelter → 1× schematic
-                    var breakdownCOBJ = state.PatchMod.ConstructibleObjects.AddNew();
-                    breakdownCOBJ.EditorID = $"HEP_Breakdown_{objEditorID}";
-                    breakdownCOBJ.WorkbenchKeyword.SetTo(
-                        objType == "Cooking"
-                            ? Skyrim.Keyword.CraftingCookpot
-                            : Skyrim.Keyword.CraftingSmelter
-                    );
-                    breakdownCOBJ.CreatedObject.SetTo(schematicBook);
-                    breakdownCOBJ.CreatedObjectCount = 1;
-                    // once the pattern is learned another schematic is useless: the breakdown disappears from the bench
-                    var notLearnedCond = new HasPerkConditionData() { RunOnType = Condition.RunOnType.Subject };
-                    notLearnedCond.Perk = new FormLinkOrIndex<IPerkGetter>(notLearnedCond, craftingPerk.FormKey);
-                    notLearnedCond.Perk.Link.SetTo(craftingPerk.FormKey);
-                    breakdownCOBJ.Conditions.Add(new ConditionFloat()
+                    if (breakdownRecipes)
                     {
-                        ComparisonValue = 0,
-                        CompareOperator = CompareOperator.EqualTo,
-                        Data = notLearnedCond,
-                    });
-                    breakdownCOBJ.Items ??= new();
-                    breakdownCOBJ.Items.Add(new ContainerEntry()
-                    {
-                        Item = new ContainerItem()
+                        // Breakdown COBJ: 1× base item at smelter → 1× schematic
+                        var breakdownCOBJ = state.PatchMod.ConstructibleObjects.AddNew(IdFor("HEP_Breakdown", createdItemFormKey));
+                        breakdownCOBJ.WorkbenchKeyword.SetTo(
+                            objType == "Cooking"
+                                ? Skyrim.Keyword.CraftingCookpot
+                                : Skyrim.Keyword.CraftingSmelter
+                        );
+                        breakdownCOBJ.CreatedObject.SetTo(schematicBook);
+                        breakdownCOBJ.CreatedObjectCount = 1;
+                        // once the pattern is learned another schematic is useless: the breakdown disappears from the bench
+                        var notLearnedCond = new HasPerkConditionData() { RunOnType = Condition.RunOnType.Subject };
+                        notLearnedCond.Perk = new FormLinkOrIndex<IPerkGetter>(notLearnedCond, craftingPerk.FormKey);
+                        notLearnedCond.Perk.Link.SetTo(craftingPerk.FormKey);
+                        breakdownCOBJ.Conditions.Add(new ConditionFloat()
                         {
-                            Item = new FormLink<IItemGetter>(createdItemFormKey),
-                            Count = 1,
-                        }
-                    });
+                            ComparisonValue = 0,
+                            CompareOperator = CompareOperator.EqualTo,
+                            Data = notLearnedCond,
+                        });
+                        breakdownCOBJ.Items ??= new();
+                        breakdownCOBJ.Items.Add(new ContainerEntry()
+                        {
+                            Item = new ContainerItem()
+                            {
+                                Item = new FormLink<IItemGetter>(createdItemFormKey),
+                                Count = 1,
+                            }
+                        });
+
+                        if (objType != "Cooking")
+                            breakdownPerks[createdItemFormKey] = craftingPerk.FormKey;
+                    }
 
                     schematicItemsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(createdItemFormKey));
                     schematicBooksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(schematicBook.FormKey));
                     schematicProgressList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(craftingProgress.FormKey));
                     schematicThresholdList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(craftingThreshold.FormKey));
                     schematicPerksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(craftingPerk.FormKey));
-                    if (objType != "Cooking")
-                        breakdownPerks[createdItemFormKey] = craftingPerk.FormKey;
 
                     // Patch crafting COBJs to require the unlock perk
                     foreach (var craftingCobjFormKey in cobjFormKeys)
@@ -470,69 +965,23 @@ namespace Hephaestus_reimagined
                             continue;
 
                         var modifiedCraftingCOBJ = state.PatchMod.ConstructibleObjects.GetOrAddAsOverride(craftingCobj);
-                        var keptGlobalConds = new List<(float Value, CompareOperator Op, FormKey Global)>();
-                        if (!settings.KeepVanillaCraftingConditions)
-                        {
-                            if (keepGlobals.Count > 0)
-                                foreach (var origCond in craftingCobj.Conditions)
-                                    if (origCond is IConditionFloatGetter origFloat
-                                        && origFloat.Data is IGetGlobalValueConditionDataGetter origGlobal
-                                        && keepGlobals.Contains(origGlobal.Global.Link.FormKey))
-                                        keptGlobalConds.Add((origFloat.ComparisonValue, origFloat.CompareOperator, origGlobal.Global.Link.FormKey));
-                            modifiedCraftingCOBJ.Conditions.Clear();
-                        }
-                        var craftingPerkCond = new HasPerkConditionData()
-                        {
-                            RunOnType = Condition.RunOnType.Subject,
-                        };
-                        craftingPerkCond.Perk = new FormLinkOrIndex<IPerkGetter>(
-                            craftingPerkCond, craftingPerk.FormKey
-                        );
-                        craftingPerkCond.Perk.Link.SetTo(craftingPerk.FormKey);
-                        modifiedCraftingCOBJ.Conditions.Add(new ConditionFloat()
-                        {
-                            ComparisonValue = 1,
-                            CompareOperator = CompareOperator.GreaterThanOrEqualTo,
-                            Data = craftingPerkCond,
-                        });
-
-                        foreach (var kept in keptGlobalConds)
-                        {
-                            var keptData = new GetGlobalValueConditionData()
-                            {
-                                RunOnType = Condition.RunOnType.Subject,
-                                RunOnTypeIndex = -1,
-                            };
-                            keptData.Global = new FormLinkOrIndex<IGlobalGetter>(keptData, kept.Global);
-                            keptData.Global.Link.SetTo(kept.Global);
-                            modifiedCraftingCOBJ.Conditions.Add(new ConditionFloat()
-                            {
-                                ComparisonValue = kept.Value,
-                                CompareOperator = kept.Op,
-                                Data = keptData,
-                            });
-                        }
+                        ApplyConditionMode(modifiedCraftingCOBJ, smithingPerks, keepGlobals);
+                        // the tutorial asks for these two before any schematic can exist
+                        if (createdItemFormKey == Skyrim.Weapon.IronDagger.FormKey)
+                            modifiedCraftingCOBJ.Conditions.Add(TutorialBypass(10, CompareOperator.EqualTo));
+                        else if (createdItemFormKey == Skyrim.Armor.ArmorHideHelmet.FormKey)
+                            modifiedCraftingCOBJ.Conditions.Add(TutorialBypass(70, CompareOperator.EqualTo));
+                        modifiedCraftingCOBJ.Conditions.Add(PerkCondition(craftingPerk.FormKey));
 
                         if (
                             !settings.DragonMaterialGate.Global.IsNull
                             && GenData.IsDragonMaterial(createdItemKeywords)
                         )
                         {
-                            var dragonGateCond = new GetGlobalValueConditionData()
-                            {
-                                RunOnType = Condition.RunOnType.Subject,
-                                RunOnTypeIndex = -1,
-                            };
-                            dragonGateCond.Global = new FormLinkOrIndex<IGlobalGetter>(
-                                dragonGateCond, settings.DragonMaterialGate.Global.FormKey
-                            );
-                            dragonGateCond.Global.Link.SetTo(settings.DragonMaterialGate.Global.FormKey);
-                            modifiedCraftingCOBJ.Conditions.Add(new ConditionFloat()
-                            {
-                                ComparisonValue = settings.DragonMaterialGate.RequiredValue,
-                                CompareOperator = CompareOperator.EqualTo,
-                                Data = dragonGateCond,
-                            });
+                            modifiedCraftingCOBJ.Conditions.Add(GlobalCondition(
+                                settings.DragonMaterialGate.Global.FormKey,
+                                settings.DragonMaterialGate.RequiredValue,
+                                CompareOperator.EqualTo));
 
                             if (settings.ShowDebugLogs)
                                 Console.WriteLine($"  Added Dragon-material gate: {craftingCobj.EditorID}");
@@ -543,7 +992,10 @@ namespace Hephaestus_reimagined
                     }
 
                     // LVLI injection: skipped for faction items — breakdown is the only unlock path
-                    if (!isFactionItem && lvliCache.TryGetValue(createdItemFormKey, out var containingLvlis))
+                    if (injectLoot && !isFactionItem)
+                        lootBooks[createdItemFormKey] = schematicBook.FormKey;
+
+                    if (injectLoot && !isFactionItem && lvliCache.TryGetValue(createdItemFormKey, out var containingLvlis))
                     {
                         foreach (var lvli in containingLvlis)
                         {
@@ -551,24 +1003,19 @@ namespace Hephaestus_reimagined
                             // Injecting here replaces armor with a book and leaves NPCs naked.
                             if (outfitLvliKeys.Contains(lvli.FormKey)) continue;
                             if (lvli.Entries == null) continue;
-                            var newEntries = new List<LeveledItemEntry>();
-                            foreach (var entry in lvli.Entries)
-                            {
-                                if (entry.Data?.Reference.FormKey != createdItemFormKey) continue;
-                                newEntries.Add(new LeveledItemEntry()
-                                {
-                                    Data = new LeveledItemEntryData()
-                                    {
-                                        Reference = new FormLink<IItemGetter>(schematicBook.FormKey),
-                                        Level = entry.Data.Level,
-                                        Count = 1,
-                                    }
-                                });
-                            }
-                            if (newEntries.Count == 0) continue;
+                            var matches = lvli.Entries.Where(e => e.Data?.Reference.FormKey == createdItemFormKey).ToList();
+                            entriesWithExtraData += matches.Count(e => e.ExtraData != null);
+                            if (matches.All(e => e.ExtraData != null)) continue;
+
                             var modifiedLvli = state.PatchMod.LeveledItems.GetOrAddAsOverride(lvli);
-                            foreach (var e in newEntries)
-                                modifiedLvli.Entries!.Add(e);
+                            foreach (var entry in modifiedLvli.Entries!)
+                            {
+                                if (entry.Data == null || entry.ExtraData != null) continue;
+                                if (entry.Data.Reference.FormKey != createdItemFormKey) continue;
+                                var wrapper = WrapperFor(createdItemFormKey, entry.Data.Count, schematicBook.FormKey);
+                                entry.Data.Reference.SetTo(wrapper);
+                                entry.Data.Count = 1;
+                            }
                         }
                     }
 
@@ -576,9 +1023,7 @@ namespace Hephaestus_reimagined
                 }
 
                 // Patch tempering COBJs to require the tempering gate perk
-                if (
-                    !temperCOBJsCache.TryGetValue(createdItemFormKey, out var temperCOBJs)
-                )
+                if (masteryPerk == null || !temperCOBJsCache.TryGetValue(createdItemFormKey, out var temperCOBJs))
                     continue;
 
                 foreach (var temperCOBJ in temperCOBJs)
@@ -586,78 +1031,77 @@ namespace Hephaestus_reimagined
                     var modifiedTemperCOBJ = state.PatchMod.ConstructibleObjects.GetOrAddAsOverride(
                         temperCOBJ
                     );
+                    CloseOrGroup(modifiedTemperCOBJ.Conditions);
 
-                    // Blacksmith tutorial workaround: tutorial quest stage bypasses mastery req
-                    if (
-                        temperCOBJ.FormKey
-                            == Skyrim.ConstructibleObject.TemperWeaponIronDagger.FormKey
-                        || temperCOBJ.FormKey
-                            == Skyrim.ConstructibleObject.TemperArmorHideHelmet.FormKey
-                    )
+                    // Blacksmith tutorial workaround: tutorial quest stage bypasses both requirements. The bypass is
+                    // repeated before each one, because an OR only reaches the condition right after it.
+                    int? tutorialStage =
+                        temperCOBJ.FormKey == Skyrim.ConstructibleObject.TemperWeaponIronDagger.FormKey ? 30
+                        : temperCOBJ.FormKey == Skyrim.ConstructibleObject.TemperArmorHideHelmet.FormKey ? 90
+                        : null;
+
+                    void Require(FormKey perk)
                     {
-                        var tutorialCond = new GetStageConditionData();
-                        tutorialCond.Quest = new FormLinkOrIndex<IQuestGetter>(
-                            tutorialCond,
-                            Skyrim.Quest.TutorialBlacksmithing.FormKey
-                        );
-                        tutorialCond.Quest.Link.SetTo(Skyrim.Quest.TutorialBlacksmithing.FormKey);
-                        modifiedTemperCOBJ.Conditions.Add(
-                            new ConditionFloat()
-                            {
-                                ComparisonValue =
-                                    temperCOBJ.FormKey
-                                    == Skyrim.ConstructibleObject.TemperArmorHideHelmet.FormKey
-                                        ? 90
-                                        : 30,
-                                CompareOperator = CompareOperator.GreaterThanOrEqualTo,
-                                Data = tutorialCond,
-                                Flags = Condition.Flag.OR
-                            }
-                        );
+                        if (tutorialStage is int stage)
+                            modifiedTemperCOBJ.Conditions.Add(TutorialBypass(stage, CompareOperator.GreaterThanOrEqualTo));
+                        modifiedTemperCOBJ.Conditions.Add(PerkCondition(perk));
                     }
 
-                    // Craftable items: also require crafting unlock before tempering
-                    if (craftingUnlockPerk != null)
-                    {
-                        var craftingGateCond = new HasPerkConditionData()
-                        {
-                            RunOnType = Condition.RunOnType.Subject,
-                        };
-                        craftingGateCond.Perk = new FormLinkOrIndex<IPerkGetter>(
-                            craftingGateCond, craftingUnlockPerk.FormKey
-                        );
-                        craftingGateCond.Perk.Link.SetTo(craftingUnlockPerk.FormKey);
-                        modifiedTemperCOBJ.Conditions.Add(new ConditionFloat()
-                        {
-                            ComparisonValue = 1,
-                            CompareOperator = CompareOperator.GreaterThanOrEqualTo,
-                            Data = craftingGateCond,
-                        });
-                    }
+                    // Craftable items: bench visits also need the recipe learned; timed study only if asked for
+                    if (craftingUnlockPerk != null && (!timedStudy || settings.Study.RecipeNeededToTemper))
+                        Require(craftingUnlockPerk.FormKey);
 
                     // All items: require mastery perk to temper
-                    var perkCondData = new HasPerkConditionData()
-                    {
-                        RunOnType = Condition.RunOnType.Subject,
-                    };
-                    perkCondData.Perk = new FormLinkOrIndex<IPerkGetter>(
-                        perkCondData,
-                        masteryPerk.FormKey
-                    );
-                    perkCondData.Perk.Link.SetTo(masteryPerk.FormKey);
-
-                    modifiedTemperCOBJ.Conditions.Add(
-                        new ConditionFloat()
-                        {
-                            ComparisonValue = 1,
-                            CompareOperator = CompareOperator.GreaterThanOrEqualTo,
-                            Data = perkCondData,
-                        }
-                    );
+                    Require(masteryPerk.FormKey);
 
                     if (settings.ShowDebugLogs)
                         Console.WriteLine($"  Patched tempering COBJ: {temperCOBJ.EditorID}");
                 }
+            }
+
+            // Gear that SkyPatcher adds to a list at runtime: one extra entry per list, picking one of the schematics.
+            if (injectLoot)
+            {
+                int runtimeLists = 0;
+                foreach (var (listKey, items) in runtime.ListAdditions.OrderBy(p => p.Key.ToString()))
+                {
+                    if (outfitLvliKeys.Contains(listKey)) continue;
+                    if (!state.LinkCache.TryResolve<ILeveledItemGetter>(listKey, out var target)) continue;
+                    var inList = (target.Entries ?? Enumerable.Empty<ILeveledItemEntryGetter>())
+                        .Select(e => e.Data?.Reference.FormKey ?? FormKey.Null)
+                        .ToHashSet();
+                    var books = items
+                        .Where(i => lootBooks.ContainsKey(i) && !inList.Contains(i))
+                        .OrderBy(i => i.ToString())
+                        .Select(i => lootBooks[i])
+                        .ToList();
+                    if (books.Count == 0) continue;
+                    if ((target.Entries?.Count ?? 0) >= 255)
+                    {
+                        Console.WriteLine($"  {target.EditorID ?? listKey.ToString()} is full (255 entries); no schematic added for runtime gear.");
+                        continue;
+                    }
+                    if (books.Count > 255)
+                    {
+                        Console.WriteLine($"  {target.EditorID ?? listKey.ToString()}: only 255 of {books.Count} runtime schematics fit.");
+                        books = books.Take(255).ToList();
+                    }
+
+                    var picks = state.PatchMod.LeveledItems.AddNew(IdFor("HEP_Runtime", listKey));
+                    picks.ChanceNone = chanceNone;
+                    picks.Entries = new();
+                    foreach (var book in books)
+                        picks.Entries.Add(Entry(book, 1));
+
+                    var modifiedTarget = state.PatchMod.LeveledItems.GetOrAddAsOverride(target);
+                    modifiedTarget.Entries ??= new();
+                    modifiedTarget.Entries.Add(Entry(picks.FormKey, 1));
+                    runtimeLists++;
+                }
+                if (runtimeLists > 0)
+                    Console.WriteLine($"Added schematics to {runtimeLists} leveled lists that receive gear at runtime.");
+                if (entriesWithExtraData > 0)
+                    Console.WriteLine($"Left {entriesWithExtraData} leveled list entries with owner or condition data untouched.");
             }
 
             // Hide other mods' smelter breakdowns of items that now break down into a schematic.
@@ -709,8 +1153,7 @@ namespace Hephaestus_reimagined
 
             Console.WriteLine(string.Empty);
             Console.WriteLine("Creating MCM quest...");
-            var mcmQuest = state.PatchMod.Quests.AddNew();
-            mcmQuest.EditorID = "HEP_MCMQuest";
+            var mcmQuest = state.PatchMod.Quests.AddNew("HEP_MCMQuest");
             mcmQuest.Name = "Hephaestus MCM";
             mcmQuest.Flags = Quest.Flag.StartGameEnabled;
             mcmQuest.Priority = 0;
@@ -728,69 +1171,126 @@ namespace Hephaestus_reimagined
             McmProp("HEP_SchematicProgress", schematicProgressList.FormKey);
             McmProp("HEP_SchematicThreshold", schematicThresholdList.FormKey);
             McmProp("HEP_SchematicPerks", schematicPerksList.FormKey);
-            McmProp("HEP_ShowOtherBreakdowns", showOtherBreakdowns.FormKey);
+            if (settings.HideOtherBreakdowns && breakdownPerks.Count > 0)
+                McmProp("HEP_ShowOtherBreakdowns", showOtherBreakdowns.FormKey); // the toggle only shows with it
             McmProp("PlayerRef", PlayerRefKey);
+
+            var studiedList = satchelPower ? NewList("HEP_StudiedItems") : null; // filled in game
+            if (timedStudy)
+            {
+                McmProp("HEP_StudiedItems", studiedList!.FormKey);
+                McmProp("HEP_TrackedItems", trackedItemsList.FormKey);
+                McmProp("HEP_MasteryPerks", masteryPerksList.FormKey);
+                McmProp("HEP_ProgressGlobals", progressGlobalsList.FormKey);
+                McmProp("HEP_ThresholdGlobals", thresholdGlobalsList.FormKey);
+                mcmScript.Properties.Add(new ScriptFloatProperty()
+                {
+                    Name = "HEP_UnknownPatternMultiplier",
+                    Flags = ScriptProperty.Flag.Edited,
+                    Data = Math.Max(1f, settings.Study.UnknownPatternMultiplier),
+                });
+            }
             var mcmAdapter = new QuestAdapter();
             mcmAdapter.Scripts.Add(mcmScript);
+            AddPlayerAlias(mcmQuest, mcmAdapter, "SKI_PlayerLoadGameAlias", PlayerRefKey);
             mcmQuest.VirtualMachineAdapter = mcmAdapter;
 
-            Console.WriteLine(string.Empty);
-            Console.WriteLine("Creating mastery quest and player alias...");
+            if (satchelPower)
+            {
+                Console.WriteLine(string.Empty);
+                Console.WriteLine("Creating the Study Item power...");
+                var variantItems = NewList("HEP_VariantItems");
+                var variantBases = NewList("HEP_VariantBases");
+                var addonKeys = NewList("HEP_AddonKeys");
+                var addonBases = NewList("HEP_AddonBases");
+                AddStudyVariants(
+                    state,
+                    trackedItemsList.Items.Concat(schematicItemsList.Items).Select(i => i.FormKey).ToHashSet(),
+                    schematicItemsList.Items.Select(i => i.FormKey).ToHashSet(),
+                    variantItems,
+                    variantBases,
+                    addonKeys,
+                    addonBases);
+                Console.WriteLine($"  Enchanted armor: {addonKeys.Items.Count} armor addons and {variantItems.Items.Count} separate entries lead to the base item.");
+                AddTimedStudy(state, PlayerRefKey, new[]
+                {
+                    ("HEP_TrackedItems", trackedItemsList.FormKey),
+                    ("HEP_MasteryPerks", masteryPerksList.FormKey),
+                    ("HEP_ProgressGlobals", progressGlobalsList.FormKey),
+                    ("HEP_ThresholdGlobals", thresholdGlobalsList.FormKey),
+                    ("HEP_SchematicItems", schematicItemsList.FormKey),
+                    ("HEP_SchematicPerks", schematicPerksList.FormKey),
+                    ("HEP_SchematicBooks", schematicBooksList.FormKey),
+                    ("HEP_VariantItems", variantItems.FormKey),
+                    ("HEP_VariantBases", variantBases.FormKey),
+                    ("HEP_AddonKeys", addonKeys.FormKey),
+                    ("HEP_AddonBases", addonBases.FormKey),
+                }, studiedList!.FormKey);
+            }
+            else if (settings.Gates.Tempering)
+            {
+                Console.WriteLine(string.Empty);
+                Console.WriteLine("Creating mastery quest and player alias...");
 
-            // Create auto-start quest running HEP_PlayerAlias as a quest-level script
-            var quest = state.PatchMod.Quests.AddNew();
-            quest.EditorID = "HEP_MasteryQuest";
-            quest.Name = "Hephaestus Mastery Tracker";
-            quest.Flags = Quest.Flag.StartGameEnabled;
-            quest.Priority = 0;
+                // Create auto-start quest running HEP_PlayerAlias as a quest-level script
+                var quest = state.PatchMod.Quests.AddNew("HEP_MasteryQuest");
+                quest.Name = "Hephaestus Mastery Tracker";
+                quest.Flags = Quest.Flag.StartGameEnabled;
+                quest.Priority = 0;
 
-            // Build the quest-level script entry with FormList + player properties
-            var questScriptEntry = new ScriptEntry();
-            questScriptEntry.Name = "HEP_PlayerAlias";
-            questScriptEntry.Properties.Add(
-                new ScriptObjectProperty()
-                {
-                    Name = "HEP_TrackedItems",
-                    Object = new FormLink<ISkyrimMajorRecordGetter>(trackedItemsList.FormKey),
-                }
-            );
-            questScriptEntry.Properties.Add(
-                new ScriptObjectProperty()
-                {
-                    Name = "HEP_MasteryPerks",
-                    Object = new FormLink<ISkyrimMajorRecordGetter>(masteryPerksList.FormKey),
-                }
-            );
-            questScriptEntry.Properties.Add(
-                new ScriptObjectProperty()
-                {
-                    Name = "HEP_ProgressGlobals",
-                    Object = new FormLink<ISkyrimMajorRecordGetter>(progressGlobalsList.FormKey),
-                }
-            );
-            questScriptEntry.Properties.Add(
-                new ScriptObjectProperty()
-                {
-                    Name = "HEP_ThresholdGlobals",
-                    Object = new FormLink<ISkyrimMajorRecordGetter>(thresholdGlobalsList.FormKey),
-                }
-            );
-            questScriptEntry.Properties.Add(
-                new ScriptObjectProperty()
-                {
-                    Name = "PlayerRef",
-                    Object = new FormLink<ISkyrimMajorRecordGetter>(PlayerRefKey),
-                }
-            );
+                // Build the quest-level script entry with FormList + player properties
+                var questScriptEntry = new ScriptEntry();
+                questScriptEntry.Name = "HEP_PlayerAlias";
+                questScriptEntry.Properties.Add(
+                    new ScriptObjectProperty()
+                    {
+                        Name = "HEP_TrackedItems",
+                        Object = new FormLink<ISkyrimMajorRecordGetter>(trackedItemsList.FormKey),
+                    }
+                );
+                questScriptEntry.Properties.Add(
+                    new ScriptObjectProperty()
+                    {
+                        Name = "HEP_MasteryPerks",
+                        Object = new FormLink<ISkyrimMajorRecordGetter>(masteryPerksList.FormKey),
+                    }
+                );
+                questScriptEntry.Properties.Add(
+                    new ScriptObjectProperty()
+                    {
+                        Name = "HEP_ProgressGlobals",
+                        Object = new FormLink<ISkyrimMajorRecordGetter>(progressGlobalsList.FormKey),
+                    }
+                );
+                questScriptEntry.Properties.Add(
+                    new ScriptObjectProperty()
+                    {
+                        Name = "HEP_ThresholdGlobals",
+                        Object = new FormLink<ISkyrimMajorRecordGetter>(thresholdGlobalsList.FormKey),
+                    }
+                );
+                questScriptEntry.Properties.Add(
+                    new ScriptObjectProperty()
+                    {
+                        Name = "PlayerRef",
+                        Object = new FormLink<ISkyrimMajorRecordGetter>(PlayerRefKey),
+                    }
+                );
 
-            var questAdapter = new QuestAdapter();
-            questAdapter.Scripts.Add(questScriptEntry);
-            quest.VirtualMachineAdapter = questAdapter;
+                var questAdapter = new QuestAdapter();
+                questAdapter.Scripts.Add(questScriptEntry);
+                AddPlayerAlias(quest, questAdapter, "HEP_LoadAlias", PlayerRefKey);
+                quest.VirtualMachineAdapter = questAdapter;
+            }
 
             // Mutagen cannot write compressed records; clear the flag on everything before export.
             // Workaround: https://github.com/Mutagen-Modding/Mutagen/issues/235
             foreach (var rec in state.PatchMod.EnumerateMajorRecords())
                 rec.IsCompressed = false;
+
+            // save the FormIDs handed out, so the next run reuses them
+            ownAllocator?.Commit();
+            ownAllocator?.Dispose();
 
             Console.WriteLine(string.Empty);
             Console.WriteLine("=================================================");

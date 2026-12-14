@@ -25,15 +25,167 @@ namespace Hephaestus_reimagined
         public float RequiredValue { get; set; } = 0f;
     }
 
+    public enum RecipeConditionMode
+    {
+        ReplaceAll,
+        RemoveSmithingPerksOnly,
+        KeepAll,
+    }
+
+    public class GateSettings
+    {
+        [SynthesisSettingName("Schematics are needed to craft")]
+        [SynthesisTooltip("Off: no schematics, breakdown recipes or loot changes, and crafting recipes are left alone.")]
+        public bool Crafting { get; set; } = true;
+
+        [SynthesisSettingName("Study is needed to temper")]
+        [SynthesisTooltip("Off: tempering recipes are left alone and nothing is studied.")]
+        public bool Tempering { get; set; } = true;
+    }
+
+    public enum TemperStudyStyle
+    {
+        TimedStudy,
+        BenchVisits,
+    }
+
+    public class StudySettings
+    {
+        [SynthesisSettingName("How tempering is studied")]
+        [SynthesisDescription("TimedStudy: use the Study Item power and put one item in the satchel, to study it for a number of hours or take it apart for a schematic. BenchVisits: each time you open a crafting bench, carried items gain progress (no power or satchel).")]
+        public TemperStudyStyle Style { get; set; } = TemperStudyStyle.TimedStudy;
+
+        [SynthesisSettingName("Timed study: hours per schematic the item needs")]
+        [SynthesisTooltip("The result is rounded up to whole hours.")]
+        public float HoursPerSchematic { get; set; } = 0.5f;
+
+        [SynthesisSettingName("Timed study: extra hours per material tier step")]
+        [SynthesisTooltip("Steps: material tiers 1-2 add nothing, 3-4 one step, 5-6 two steps, 7 three steps. Jewelry adds nothing.")]
+        public float ExtraHoursPerTier { get; set; } = 1f;
+
+        [SynthesisSettingName("Timed study: extra hours for Daedric gear and artifacts")]
+        public float DaedricAndArtifactExtraHours { get; set; } = 2f;
+
+        [SynthesisSettingName("Timed study: time multiplier while you do not know the pattern")]
+        [SynthesisTooltip("Applies to items that have a schematic you have not learned yet.")]
+        public float UnknownPatternMultiplier { get; set; } = 2f;
+
+        [SynthesisSettingName("Timed study: tempering also needs the recipe learned")]
+        [SynthesisTooltip("Off: studying is enough to temper. On: you also need the item's schematics. Bench visits always need both.")]
+        public bool RecipeNeededToTemper { get; set; } = false;
+
+        [SynthesisSettingName("Timed study: taking an item apart needs a smelter nearby")]
+        [SynthesisTooltip("Off: the satchel can take items apart anywhere. Food never needs a smelter.")]
+        public bool TakeApartNeedsSmelter { get; set; } = false;
+
+        [SynthesisSettingName("Timed study: also add smelter and cooking pot breakdown recipes")]
+        [SynthesisTooltip("Off: items are only taken apart in the satchel, and the patch has one record fewer per schematic. Bench visits always add these recipes, having no satchel.")]
+        public bool BreakdownRecipes { get; set; } = false;
+    }
+
+    public class ItemTypeSettings
+    {
+        [SynthesisSettingName("Weapons")]
+        public bool Weapons { get; set; } = true;
+
+        [SynthesisSettingName("Armor, helmets and shields")]
+        public bool Armor { get; set; } = true;
+
+        [SynthesisSettingName("Skip wigs")]
+        [SynthesisTooltip("On: wigs are ignored completely, even if a mod gives them recipes. A wig is armor on the hair slots only that has 'wig' in its name, editor ID or a keyword, or is named as hair without being a hood, hat, helmet or hair accessory.")]
+        public bool SkipWigs { get; set; } = true;
+
+        [SynthesisSettingName("Jewelry")]
+        public bool Jewelry { get; set; } = true;
+
+        [SynthesisSettingName("Also gate jewelry that cannot be tempered")]
+        [SynthesisTooltip("Most rings, necklaces and circlets have no tempering recipe and are otherwise ignored.")]
+        public bool JewelryWithoutTempering { get; set; } = false;
+
+        [SynthesisSettingName("Also gate food and drink")]
+        [SynthesisTooltip("Food cannot be tempered, so it is ignored unless this is on. Unlocks by breaking a dish down at a cooking pot.")]
+        public bool FoodAndDrink { get; set; } = false;
+    }
+
+    public class LootSettings
+    {
+        [SynthesisSettingName("Put schematics in loot and merchant lists")]
+        [SynthesisTooltip("Off: no leveled lists are edited. Schematics then come only from breaking items down.")]
+        public bool AddSchematicsToLoot { get; set; } = true;
+
+        [SynthesisSettingName("Chance a schematic drops alongside its item (percent)")]
+        [SynthesisTooltip("1-100. The item itself keeps its normal drop odds.")]
+        public int DropChancePercent { get; set; } = 50;
+
+        [SynthesisSettingName("Also include gear that SkyPatcher and SPID hand out in game")]
+        [SynthesisDescription("Reads SkyPatcher leveled list configs and SPID *_DISTR.ini files in your Data folder. Gear they add to leveled lists gets its schematic added there too, and gear they hand out counts as obtainable.")]
+        public bool IncludeRuntimeDistribution { get; set; } = true;
+    }
+
+    public class MaterialTierSettings
+    {
+        [SynthesisSettingName("Material keyword")]
+        public IFormLinkGetter<IKeywordGetter> Keyword { get; set; } =
+            FormLinkGetter<IKeywordGetter>.Null;
+
+        [SynthesisSettingName("Tier (1 simplest, 7 Daedric and Dragon)")]
+        public int Tier { get; set; } = 3;
+    }
+
+    public class BalanceSettings
+    {
+        [SynthesisSettingName("Schematics needed: multiplier")]
+        public float SchematicMultiplier { get; set; } = 1f;
+
+        [SynthesisSettingName("Schematics needed: minimum")]
+        public int MinSchematics { get; set; } = 2;
+
+        [SynthesisSettingName("Schematics needed: maximum")]
+        public int MaxSchematics { get; set; } = 11;
+
+        [SynthesisSettingName("Study needed: multiplier")]
+        public float StudyMultiplier { get; set; } = 1f;
+
+        [SynthesisSettingName("Bench visits only: extra multiplier for unique items")]
+        public float UniqueStudyMultiplier { get; set; } = 2f;
+
+        [SynthesisSettingName("Tiers for modded materials")]
+        [SynthesisDescription("Modded material keywords count as tier 3 unless you give them a tier here.")]
+        public List<MaterialTierSettings> MaterialTiers { get; set; } = new();
+    }
+
     public class Settings
     {
+        [SynthesisSettingName("What is gated")]
+        public GateSettings Gates { get; set; } = new();
+
+        [SynthesisSettingName("Studying to temper")]
+        public StudySettings Study { get; set; } = new();
+
+        [SynthesisSettingName("Item types")]
+        public ItemTypeSettings ItemTypes { get; set; } = new();
+
+        [SynthesisSettingName("Schematics in loot")]
+        public LootSettings Loot { get; set; } = new();
+
+        [SynthesisSettingName("Balance")]
+        public BalanceSettings Balance { get; set; } = new();
+
+        [SynthesisSettingName("Original requirements on crafting recipes")]
+        [SynthesisDescription("ReplaceAll: the schematic is the only requirement. RemoveSmithingPerksOnly: smithing perk requirements go, everything else (quest, DLC and mod toggle conditions) stays. KeepAll: the schematic is added on top of what the recipe already asks for.")]
+        public RecipeConditionMode RecipeConditions { get; set; } = RecipeConditionMode.ReplaceAll;
+
+        [SynthesisSettingName("Extra perks to treat as smithing perks")]
+        [SynthesisDescription("Used by RemoveSmithingPerksOnly. Perks in the Smithing tree are found automatically; add any a mod keeps outside it.")]
+        public List<IFormLinkGetter<IPerkGetter>> ExtraSmithingPerks { get; set; } = new();
+
         [SynthesisSettingName("Dragon-material crafting gate (optional)")]
         [SynthesisDescription("If Global is set, crafting COBJs for Dragonplate/Dragonscale/Dragonbone items also require that Global to equal Required Value, in addition to the schematic-unlock perk. Meant for cross-mod integration — e.g. a perk overhaul's own 'Masterwork' toggle global. Leave Global unset to disable.")]
         public DragonMaterialGateSettings DragonMaterialGate { get; set; } = new();
 
 
         [SynthesisSettingName("Crafting furniture settings")]
-        [SynthesisDescription("Determines which crafting stations are tracked for mastery study.")]
+        [SynthesisDescription("Determines which crafting stations have their recipes gated.")]
         public List<BaseSettings> BenchSettings { get; set; } =
             new()
             {
@@ -54,6 +206,10 @@ namespace Hephaestus_reimagined
                 }
             };
 
+        [SynthesisSettingName("Only patch items from these plugins")]
+        [SynthesisDescription("Leave empty to patch every plugin.")]
+        public List<ModKey> OnlyPlugins { get; set; } = new();
+
         [SynthesisSettingName("Blacklist items")]
         [SynthesisDescription("Items listed here will be completely ignored by the patcher.")]
         public List<IFormLinkGetter<IItemGetter>> itemBlacklist { get; set; } = new();
@@ -62,38 +218,34 @@ namespace Hephaestus_reimagined
         [SynthesisDescription("Every item originating from any of these plugins will be completely ignored by the patcher, without needing to list items individually.")]
         public List<ModKey> PluginBlacklist { get; set; } = new();
 
-        [SynthesisSettingName("Unique/artifact items (doubled mastery threshold)")]
-        [SynthesisDescription("Items listed here require twice as many bench visits to master tempering.")]
-        [SynthesisTooltip("Items listed here require twice as many bench visits to master tempering.")]
+        [SynthesisSettingName("Unique/artifact items (higher study requirement)")]
+        [SynthesisDescription("Items listed here take longer to master tempering.")]
+        [SynthesisTooltip("Items listed here take longer to master tempering.")]
         public List<IFormLinkGetter<IItemGetter>> UniqueItemList { get; set; } = new();
 
-        [SynthesisSettingName("Keywords that mark an item as unique (doubled threshold)")]
-        [SynthesisDescription("Any item carrying one of these keywords will require twice as many bench visits to master. Defaults to MagicDisallowEnchanting, which covers most Daedric artifacts.")]
-        [SynthesisTooltip("Any item carrying one of these keywords will require twice as many bench visits to master. Defaults to MagicDisallowEnchanting, which covers most Daedric artifacts.")]
+        [SynthesisSettingName("Keywords that mark an item as unique")]
+        [SynthesisDescription("Any item carrying one of these keywords counts as unique. Defaults to MagicDisallowEnchanting, which covers most Daedric artifacts.")]
+        [SynthesisTooltip("Any item carrying one of these keywords counts as unique. Defaults to MagicDisallowEnchanting, which covers most Daedric artifacts.")]
         public List<IFormLinkGetter<IKeywordGetter>> UniqueItemKeywords { get; set; } =
             new()
             {
                 new FormLink<IKeywordGetter>(Skyrim.Keyword.MagicDisallowEnchanting.FormKey)
             };
 
-        [SynthesisSettingName("Keep vanilla smithing perk requirements")]
-        [SynthesisDescription("If enabled, vanilla smithing perk requirements are kept alongside schematic conditions. Players need both the relevant smithing perk AND a schematic to craft.")]
-        public bool KeepVanillaCraftingConditions { get; set; } = false;
-
         [SynthesisSettingName("Keep Paths of Empyrean's Dragonblood Masterwork condition")]
-        [SynthesisDescription("Paths of Empyrean hides its normal recipes (about 2,300 of them) while the global IWP_GLO_SMITH_DragonbloodMasterworkActive is on, using the condition 'GetGlobalValue(that global) == 0'. Hephaestus replaces recipe conditions with its schematic perk, which drops that gate. Turn this on to carry the condition over onto every recipe Hephaestus patches. Ignored if 'Keep vanilla smithing perk requirements' is on, because that already keeps every original condition.")]
+        [SynthesisDescription("Paths of Empyrean hides its normal recipes (about 2,300 of them) while the global IWP_GLO_SMITH_DragonbloodMasterworkActive is on, using the condition 'GetGlobalValue(that global) == 0'. ReplaceAll drops that gate. Turn this on to carry the condition over onto every recipe Hephaestus patches. Only matters with ReplaceAll; the other modes already keep it.")]
         public bool KeepPoEDragonbloodGate { get; set; } = false;
 
         [SynthesisSettingName("Other globals whose conditions are kept on patched recipes")]
-        [SynthesisDescription("Any GetGlobalValue condition on one of these globals is copied from the original recipe onto the recipe Hephaestus patches (same comparison and value). Use for other mods' toggle or availability globals that Hephaestus would otherwise drop. Leave empty to keep none.")]
+        [SynthesisDescription("Any GetGlobalValue condition on one of these globals is copied from the original recipe onto the recipe Hephaestus patches (same comparison and value). Only matters with ReplaceAll.")]
         public List<IFormLinkGetter<IGlobalGetter>> KeepGlobalConditions { get; set; } = new();
 
         [SynthesisSettingName("Faction keywords (blocks crafting unless item is obtainable in the world)")]
-        [SynthesisDescription("Items carrying any of these keywords will be hidden from the crafting table unless they appear in leveled lists. Players must find or buy them from faction members to unlock the recipe via breakdown.")]
+        [SynthesisDescription("Items carrying any of these keywords will be hidden from the crafting table unless they appear in leveled lists or are handed out by SkyPatcher/SPID. Players must find or buy them from faction members to unlock the recipe via breakdown.")]
         public List<IFormLinkGetter<IKeywordGetter>> FactionKeywords { get; set; } = new();
 
         [SynthesisSettingName("Hide other mods' breakdown recipes when a schematic breakdown exists")]
-        [SynthesisDescription("Smelter recipes from other mods (e.g. Paths of Empyrean) that break down an item Hephaestus already turns into a schematic are hidden, so the smelter shows one entry per item. The MCM has a toggle to show them again.")]
+        [SynthesisDescription("Only when smelter breakdown recipes are added (bench visits, or turned on under Studying to temper). Smelter recipes from other mods (e.g. Paths of Empyrean) that break down an item Hephaestus already turns into a schematic are hidden, so the smelter shows one entry per item. The MCM has a toggle to show them again.")]
         public bool HideOtherBreakdowns { get; set; } = true;
 
         [SynthesisSettingName("(Debug) Show patched item info")]
