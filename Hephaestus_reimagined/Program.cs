@@ -278,8 +278,9 @@ namespace Hephaestus_reimagined
             Object = new FormLink<ISkyrimMajorRecordGetter>(key),
         };
 
-        // The window that asks how long to study. Its hour buttons hide once fewer hours than that are left; Show()
-        // still reports a button by its position in this list, so button n means n hours.
+        // The window that asks how long to study. An hour button shows only while more than that is left, since
+        // "Until finished" already covers the exact amount. Show() still reports a button by its position in this
+        // list, so button n means n hours.
         private static Message NewStudyMessage(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, string text, FormKey hoursLeft)
         {
             const int hourButtons = 7;
@@ -291,7 +292,7 @@ namespace Hephaestus_reimagined
             for (int hours = 1; hours <= hourButtons; hours++)
             {
                 var button = new MessageButton() { Text = hours == 1 ? "1 hour" : $"{hours} hours" };
-                button.Conditions.Add(GlobalCondition(hoursLeft, hours, CompareOperator.GreaterThanOrEqualTo));
+                button.Conditions.Add(GlobalCondition(hoursLeft, hours, CompareOperator.GreaterThan));
                 message.MenuButtons.Add(button);
             }
             message.MenuButtons.Add(new MessageButton() { Text = "Until finished" });
@@ -401,9 +402,6 @@ namespace Hephaestus_reimagined
                 Flags = ScriptProperty.Flag.Edited,
                 Data = settings.Study.TakeApartNeedsSmelter,
             });
-            script.Properties.Add(ObjectProperty("FadeOut", FormKey.Factory("0F756D:Skyrim.esm")));
-            script.Properties.Add(ObjectProperty("FadeHold", FormKey.Factory("0F756E:Skyrim.esm")));
-            script.Properties.Add(ObjectProperty("FadeIn", FormKey.Factory("0F756F:Skyrim.esm")));
             script.Properties.Add(ObjectProperty("GameHour", FormKey.Factory("000038:Skyrim.esm")));
             script.Properties.Add(ObjectProperty("PlayerRef", playerRef));
 

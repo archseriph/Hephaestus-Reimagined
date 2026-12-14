@@ -24,9 +24,6 @@ Spell Property HEP_StudySpell Auto
 Container Property HEP_StudySatchelBase Auto
 Message Property HEP_StudyMessage Auto
 Message Property HEP_StudyMessageUnknown Auto
-ImageSpaceModifier Property FadeOut Auto
-ImageSpaceModifier Property FadeHold Auto
-ImageSpaceModifier Property FadeIn Auto
 GlobalVariable Property GameHour Auto
 Actor Property PlayerRef Auto
 
@@ -236,7 +233,7 @@ bool Function KnowsPattern(Form a_item)
     return PlayerRef.HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
 EndFunction
 
-; Opens the satchel, waits for it to close and says what was put in.
+; Opens the satchel, closes it as soon as something is put in and says what that was.
 Form Function AskForItem()
     ObjectReference bag = PlayerRef.PlaceAtMe(HEP_StudySatchelBase, 1, false, true)
     if !bag
@@ -248,20 +245,35 @@ Form Function AskForItem()
     satchel = bag
     bag.Activate(PlayerRef)
 
-    ; Wait() stands still while a menu pauses the game; the loops also cover mods that leave menus unpaused.
+    ; WaitMenuMode() keeps counting while the menu has the game paused.
     int tries = 0
     while tries < 20 && !UI.IsMenuOpen("ContainerMenu") && bag.GetNumItems() == 0
-        Utility.Wait(0.1)
+        Utility.WaitMenuMode(0.1)
         tries += 1
     endWhile
     while UI.IsMenuOpen("ContainerMenu")
-        Utility.WaitMenuMode(0.2)
+        if bag.GetNumItems() > 0
+            CloseSatchelMenu()
+        endIf
+        Utility.WaitMenuMode(0.1)
     endWhile
 
     if bag.GetNumItems() > 0
         return bag.GetNthForm(0)
     endIf
     return None
+EndFunction
+
+Function CloseSatchelMenu()
+    ; the same thing the menu's own exit button does
+    UI.Invoke("ContainerMenu", "_root.Menu_mc.onExitMenuRectClick")
+    Utility.WaitMenuMode(0.2)
+    if UI.IsMenuOpen("ContainerMenu")
+        ; a replaced menu may lack that; taking the menu control away closes it as well
+        Game.DisablePlayerControls(false, false, false, false, false, true, false)
+        Utility.WaitMenuMode(0.2)
+        Game.EnablePlayerControls(false, false, false, false, false, true, false, false)
+    endIf
 EndFunction
 
 Function ReturnSatchel()
@@ -277,12 +289,11 @@ EndFunction
 
 Function PassTime(int a_hours)
     Game.DisablePlayerControls()
-    FadeOut.Apply()
-    Utility.Wait(2.0)
-    FadeOut.PopTo(FadeHold)
+    ; The game's own screen fader. The fade-to-black image effects showed nothing on a modded renderer.
+    Game.FadeOutGame(true, true, 0.0, 1.0)      ; to black
+    Utility.Wait(0.9)
+    Game.FadeOutGame(false, true, 2.0, 1.0)     ; hold black, then come back
     GameHour.Mod(a_hours)
-    Utility.Wait(1.5)
-    FadeHold.PopTo(FadeIn)
-    FadeHold.Remove()
+    Utility.Wait(3.0)
     Game.EnablePlayerControls()
 EndFunction

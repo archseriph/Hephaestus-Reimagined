@@ -37,7 +37,7 @@ No base mod, no patches.
 
 ## Study or take apart
 
-You get a lesser power called **Study Item**. Cast it, put one item in the satchel and close it.
+You get a lesser power called **Study Item**. Cast it and put one item in the satchel; it closes by itself.
 
 **Study it** teaches you to temper the item. Choose how many hours to sit with it; the screen fades, time passes, and the item is back in your pack.
 
