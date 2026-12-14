@@ -31,9 +31,13 @@ No base mod, no patches.
 
 ## Installation
 
-1. Drop the `Data/Scripts/` folder from the download into your Skyrim `Data/` directory
-2. Open Synthesis and import the included `.synth` file — it'll pull the patcher straight from GitHub
-3. Adjust the settings if you like, then run Synthesis as normal
+1. Install the download from Nexus with your mod manager. It holds the scripts the patcher needs.
+2. Open the included `.synth` file in Synthesis. It pulls the patcher straight from GitHub.
+3. Adjust the settings if you like, run Synthesis, and enable the plugin it makes.
+
+Keep the Nexus download and the patcher on the same version.
+
+**Mod Organizer 2:** Synthesis cannot compile a patcher while it runs inside MO2. Open Synthesis on its own once and let the patcher build (don't run it), close it, then start Synthesis from MO2 and run.
 
 ## Study or take apart
 
@@ -94,3 +98,7 @@ By default this mod replaces vanilla smithing perk gates entirely — schematics
 **Recommended pairing: [Forgemaster - Comprehensive Smithing Overhaul](https://www.nexusmods.com/skyrimspecialedition/mods/114767)**
 
 Forgemaster redesigns the perk tree around tempering progression and resource mastery, and introduces its own tome-based knowledge system. The two mods complement each other well — Forgemaster's tempering perks and Hephaestus' mastery system stack, so players need both to fully unlock tempering. Just know that with the default setting Hephaestus' schematic system will override Forgemaster's crafting perk gates (schematics take priority). Run Synthesis after Forgemaster for the cleanest result.
+
+## Credits
+
+Built on [Hephaestus](https://github.com/CritLoren/Hephaestus) by CritLoren, used as the starting point and substantially changed and extended since. Licensed under GPL-3.0, like the original.

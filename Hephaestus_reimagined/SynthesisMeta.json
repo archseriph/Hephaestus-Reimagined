@@ -2,7 +2,7 @@
   "Nickname": "Hephaestus Reimagined - Crafting Overhaul",
   "Visibility": "Visible",
   "OneLineDescription": "So you want to actually *earn* the right to forge Daedric armor, huh? Good. You should.",
-  "LongDescription": "You start with no knowledge of how to craft anything. Schematics are scattered through loot, merchants, and item breakdowns — study them to unlock recipes, visit workbenches to master tempering. Works universally across any load order.",
+  "LongDescription": "NEEDS THE SCRIPTS DOWNLOAD FROM NEXUS MODS (Hephaestus Reimagined), plus SKSE and SkyUI.\n\nYou no longer know how to craft or temper gear from the start. Find schematics in loot, or take items apart to get them, then spend hours studying an item to learn to temper it. Built from your own load order.",
   "PreferredAutoVersioning": "LatestTag",
   "RequiredMods": [
     "Skyrim.esm"
