@@ -14,6 +14,7 @@ Hephaestus Reimagined is a Synthesis patcher that strips away your innate knowle
 - Studying something you don't know how to make takes twice as long
 - Daedric gear and artifacts take longer to study
 - Food and untemperable jewelry can be gated too (off by default)
+- Hearthfire house building can be gated behind house plans (off by default)
 - Wigs are left alone (you can turn that off)
 - The vanilla blacksmithing tutorial still works
 - Works across SkyrimLE, SkyrimSE, SkyrimVR, Enderal, and the GOG edition
@@ -68,12 +69,17 @@ Everything here makes the patch touch more or less of your load order, or change
 | **What is gated** | Turn crafting (schematics) or tempering (study) off separately. Tempering only gives a much smaller patch with no loot changes. |
 | **Studying to temper** | Timed study or bench visits, hours per schematic and per material tier, the Daedric and artifact extra, the unknown-pattern multiplier, whether tempering also needs the recipe, whether taking apart needs a smelter, and whether breakdown recipes are added as well. |
 | **Item types** | Weapons, armor, jewelry, food. Wigs are skipped by default. |
+| **Hearthfire house building** | Under *What is gated*, off by default. The small house, the main hall and each of the nine wing additions need their plan read once before the drafting table offers them. General goods merchants and caravans sell the plans. |
+| **Crafting furniture** | Which benches are gated: forge, tanning rack, cooking pot and the Dawnguard crossbow bench. If you saved your settings with an earlier version, add `DLC1CraftingDawnguard` yourself. |
 | **Schematics in loot** | Turn loot injection off (breakdowns only), set the drop chance, and include gear that SkyPatcher or SPID hand out in game. |
+| **Schematics folio** | Off by default. Adds a power that opens a folio holding a drawing of every recipe you have learned. |
 | **Balance** | How many schematics and how much study things take, and tiers for modded materials. |
 | **Original requirements** | Remove everything (default), remove only smithing perks, or keep everything and add the schematic on top. |
 | **Only patch these plugins / blacklists** | Narrow the patch to what you care about. |
 
 A schematic drops *alongside* its item, so the item itself keeps its normal drop odds.
+
+Each run also writes `Hephaestus_GearReport.csv`, which lists every weapon and armor piece and why it is or isn't gated.
 
 ## Updating your patch
 

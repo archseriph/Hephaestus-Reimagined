@@ -16,6 +16,13 @@ FormList Property HEP_MasteryPerks Auto
 FormList Property HEP_ProgressGlobals Auto
 FormList Property HEP_ThresholdGlobals Auto
 float Property HEP_UnknownPatternMultiplier = 2.0 Auto
+; Schematics folio (optional, filled by the patcher only when the folio setting is on; None otherwise)
+FormList Property HEP_SchematicPlates Auto      ; parallel to HEP_SchematicItems: the drawing plate of each recipe
+Container Property HEP_SchematicFolioBase Auto
+Spell Property HEP_FolioSpell Auto
+
+; the folio: one persistent container, kept under the player while open
+ObjectReference folioRef
 
 ; DESIGN NOTE: a Papyrus call costs a lot on a busy install. The first version walked all ~2600 recipes (about
 ; 4 native calls each, twice) every time a page opened, which froze the menu for minutes. So now:
@@ -28,7 +35,7 @@ int MAX_ENTRIES = 3840          ; 128 ints x 30 bits
 
 ; filter state (persisted in the save)
 int statusIdx = 0       ; 0 in progress, 1 learned, 2 all tracked
-int categoryIdx = 0     ; 0 all, 1 weapons, 2 armor, 3 helmets, 4 shields, 5 jewelry, 6 food
+int categoryIdx = 0     ; 0 all, 1 weapons, 2 armor, 3 helmets, 4 shields, 5 jewelry, 6 food, 7 house plans
 int pageIdx = 1
 int maxPage = 1
 int matchCount = 0
@@ -100,7 +107,7 @@ Function BuildNames()
     statusNames[0] = "In progress"
     statusNames[1] = "Learned"
     statusNames[2] = "All tracked"
-    categoryNames = new string[7]
+    categoryNames = new string[8]
     categoryNames[0] = "All"
     categoryNames[1] = "Weapons"
     categoryNames[2] = "Armor"
@@ -108,6 +115,7 @@ Function BuildNames()
     categoryNames[4] = "Shields"
     categoryNames[5] = "Jewelry"
     categoryNames[6] = "Food"
+    categoryNames[7] = "House plans"
 EndFunction
 
 Actor Function Plr()
@@ -169,7 +177,7 @@ int Function GetCategoryBits(int i)
     return c
 EndFunction
 
-; 1 weapon, 2 armor, 3 helmet, 4 shield, 5 jewelry, 6 food
+; 1 weapon, 2 armor, 3 helmet, 4 shield, 5 jewelry, 6 food, 7 house plan
 int Function RecipeCategory(Form f)
     if !f
         return 2
@@ -179,6 +187,8 @@ int Function RecipeCategory(Form f)
         return 1
     elseIf t == 46
         return 6
+    elseIf t == 32
+        return 7
     elseIf t == 26
         int mask = (f as Armor).GetSlotMask()
         if Math.LogicalAnd(mask, 0x00000200) != 0
@@ -237,6 +247,9 @@ EndFunction
 ; ---------------------------------------------------------------- background scan + live updates
 
 Function StartScan()
+    if HEP_FolioSpell && !PlayerRef.HasSpell(HEP_FolioSpell)
+        PlayerRef.AddSpell(HEP_FolioSpell, false)
+    endIf
     EnsureCache()
     scanPos = 0
     scanDone = false
@@ -261,6 +274,9 @@ Event OnUpdate()
     endIf
     while scanPos < stop
         ClassifyIndex(scanPos)
+        if HEP_SchematicPlates && GetBit(learnedBits, scanPos)
+            AddPlate(scanPos, false)      ; catches up old saves and recipes learned another way
+        endIf
         scanPos += 1
     endWhile
     if scanPos < total
@@ -339,12 +355,52 @@ Function ProcessPendingSchematic()
     if progress >= threshold
         PlayerRef.AddPerk(craftingPerk)
         Debug.Notification("Recipe learned: " + recipeName)
+        if HEP_SchematicPlates
+            AddPlate(i, true)
+        endIf
         DiscardSpares(schematicBook, recipeName)
     else
         Debug.Notification(recipeName + " schematics: " + (progress as int) + "/" + (threshold as int))
     endIf
     Debug.Trace("HEP: schematic counted: " + recipeName + " " + (progress as int) + "/" + (threshold as int))
     ClassifyIndex(i)
+EndFunction
+
+; ---------------------------------------------------------------- schematics folio
+
+ObjectReference Function GetFolio()
+    if !folioRef && HEP_SchematicFolioBase
+        ; persistent, so it and its plates survive cell resets; it only needs to exist, not to be seen
+        folioRef = PlayerRef.PlaceAtMe(HEP_SchematicFolioBase, 1, true, false)
+        folioRef.MoveTo(PlayerRef, 0.0, 0.0, -2000.0)
+    endIf
+    return folioRef
+EndFunction
+
+; Puts recipe i's plate in the folio, unless the folio or the player already has one.
+Function AddPlate(int i, bool a_tell)
+    Form plate = HEP_SchematicPlates.GetAt(i)
+    ObjectReference folio = GetFolio()
+    if !plate || !folio
+        return
+    endIf
+    if folio.GetItemCount(plate) > 0 || PlayerRef.GetItemCount(plate) > 0
+        return
+    endIf
+    folio.AddItem(plate, 1, true)
+    if a_tell
+        Debug.Notification("Drawing added to your Schematics Folio")
+    endIf
+EndFunction
+
+; Called by HEP_FolioPower. The same way the study satchel opens.
+Function OpenFolio()
+    ObjectReference folio = GetFolio()
+    if !folio
+        return
+    endIf
+    folio.MoveTo(PlayerRef, 0.0, 0.0, -2000.0)
+    folio.Activate(PlayerRef)
 EndFunction
 
 ; A learned pattern makes every other copy of that schematic useless: remove them all from the player's inventory

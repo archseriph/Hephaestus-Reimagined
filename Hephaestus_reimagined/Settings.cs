@@ -41,6 +41,10 @@ namespace Hephaestus_reimagined
         [SynthesisSettingName("Study is needed to temper")]
         [SynthesisTooltip("Off: tempering recipes are left alone and nothing is studied.")]
         public bool Tempering { get; set; } = true;
+
+        [SynthesisSettingName("Plans are needed for Hearthfire house building")]
+        [SynthesisTooltip("On: the small house, the main hall and each wing addition must be learned from a plan before it can be drafted. General goods merchants sell the plans.")]
+        public bool HouseBuilding { get; set; } = false;
     }
 
     public enum TemperStudyStyle
@@ -203,6 +207,11 @@ namespace Hephaestus_reimagined
                 {
                     BenchKeyword = Skyrim.Keyword.CraftingCookpot,
                     objBenchName = "Cooking Pot",
+                },
+                new BaseSettings()
+                {
+                    BenchKeyword = Dawnguard.Keyword.DLC1CraftingDawnguard, // crossbows
+                    objBenchName = "Dawnguard Crossbow Bench",
                 }
             };
 
@@ -247,6 +256,9 @@ namespace Hephaestus_reimagined
         [SynthesisSettingName("Hide other mods' breakdown recipes when a schematic breakdown exists")]
         [SynthesisDescription("Only when smelter breakdown recipes are added (bench visits, or turned on under Studying to temper). Smelter recipes from other mods (e.g. Paths of Empyrean) that break down an item Hephaestus already turns into a schematic are hidden, so the smelter shows one entry per item. The MCM has a toggle to show them again.")]
         public bool HideOtherBreakdowns { get; set; } = true;
+
+        [SynthesisSettingName("Schematics folio")]
+        public FolioSettings Folio { get; set; } = new();
 
         [SynthesisSettingName("(Debug) Show patched item info")]
         public bool ShowDebugLogs { get; set; } = false;

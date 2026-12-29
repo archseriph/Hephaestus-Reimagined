@@ -49,13 +49,13 @@ namespace Hephaestus_reimagined
         // New records are named after the record they belong to, never after their position in the run: Synthesis
         // (or the allocator below) gives the same EditorID the same FormID every time, so a save keeps what the
         // player learned when the patch is run again with a different load order.
-        private static string IdFor(string prefix, FormKey key)
+        internal static string IdFor(string prefix, FormKey key)
         {
             var plugin = new string(key.ModKey.FileName.String.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
             return $"{prefix}_{plugin}_{key.ID:X6}";
         }
 
-        private static GlobalFloat NewGlobal(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, float value)
+        internal static GlobalFloat NewGlobal(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, float value)
         {
             var global = new GlobalFloat(state.PatchMod.GetNextFormKey(editorId), SkyrimRelease.SkyrimSE)
             {
@@ -123,7 +123,7 @@ namespace Hephaestus_reimagined
             return settings.ItemTypes.JewelryWithoutTempering && IsJewelry(item);
         }
 
-        private static ConditionFloat PerkCondition(FormKey perk, CompareOperator op = CompareOperator.GreaterThanOrEqualTo)
+        internal static ConditionFloat PerkCondition(FormKey perk, CompareOperator op = CompareOperator.GreaterThanOrEqualTo)
         {
             var data = new HasPerkConditionData() { RunOnType = Condition.RunOnType.Subject };
             data.Perk = new FormLinkOrIndex<IPerkGetter>(data, perk);
@@ -181,7 +181,7 @@ namespace Hephaestus_reimagined
         }
 
         // A condition added after an OR would silently become part of that OR group.
-        private static void CloseOrGroup(IList<Condition> conditions)
+        internal static void CloseOrGroup(IList<Condition> conditions)
         {
             if (conditions.Count > 0)
                 conditions[^1].Flags &= ~Condition.Flag.OR;
@@ -474,6 +474,47 @@ namespace Hephaestus_reimagined
             }
             if (skipped > 0)
                 Console.WriteLine($"Left {skipped} enchanted armor entries out of the study list: the patch is near the limit of 254 masters.");
+        }
+
+        // A schematic: a book whose script counts one towards the recipe's perk when read.
+        internal static Book NewSchematicBook(
+            IPatcherState<ISkyrimMod, ISkyrimModGetter> state, string editorId, string recipeName, string name, string text,
+            IBookGetter? template, FormKey progress, FormKey threshold, FormKey perk)
+        {
+            var book = state.PatchMod.Books.AddNew(editorId);
+            book.Name = name;
+            book.BookText = new Mutagen.Bethesda.Strings.TranslatedString(Mutagen.Bethesda.Strings.Language.English, text);
+
+            // Copy model/sounds from the first vanilla book that has a model so the
+            // item renders in inventory without CTD.
+            if (template != null)
+            {
+                book.Model = template.Model?.DeepCopy();
+                book.InventoryArt.SetTo(template.InventoryArt);
+                book.PickUpSound.SetTo(template.PickUpSound);
+                book.PutDownSound.SetTo(template.PutDownSound);
+            }
+
+            var script = new ScriptEntry() { Name = "HEP_SchematicScript" };
+            void Link(string property, FormKey key) => script.Properties.Add(new ScriptObjectProperty()
+            {
+                Name = property,
+                Flags = ScriptProperty.Flag.Edited,
+                Object = new FormLink<ISkyrimMajorRecordGetter>(key),
+            });
+            Link("HEP_CraftingProgress", progress);
+            Link("HEP_CraftingThreshold", threshold);
+            Link("HEP_CraftingUnlockedPerk", perk);
+            script.Properties.Add(new ScriptStringProperty()
+            {
+                Name = "HEP_RecipeName",
+                Flags = ScriptProperty.Flag.Edited,
+                Data = recipeName,
+            });
+            var adapter = new VirtualMachineAdapter();
+            adapter.Scripts.Add(script);
+            book.VirtualMachineAdapter = adapter;
+            return book;
         }
 
         private static void RunPatch(IPatcherState<ISkyrimMod, ISkyrimModGetter> state)
@@ -866,53 +907,11 @@ namespace Hephaestus_reimagined
                     var craftingProgress = NewGlobal(state, IdFor("HEP_CraftingProgress", createdItemFormKey), 0.0f);
                     var craftingThreshold = NewGlobal(state, IdFor("HEP_CraftingThreshold", createdItemFormKey), complexity);
 
-                    // Create schematic book with script properties
-                    var schematicBook = state.PatchMod.Books.AddNew(IdFor("HEP_Schematic", createdItemFormKey));
-                    schematicBook.Name = $"Schematic: {objName} [needs {complexity}]";
-                    schematicBook.BookText = new Mutagen.Bethesda.Strings.TranslatedString(
-                        Mutagen.Bethesda.Strings.Language.English,
-                        $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress."
-                    );
-
-                    // Copy model/sounds from the first vanilla book that has a model so the
-                    // item renders in inventory without CTD.
-                    if (schematicBookTemplate != null)
-                    {
-                        schematicBook.Model = schematicBookTemplate.Model?.DeepCopy();
-                        schematicBook.InventoryArt.SetTo(schematicBookTemplate.InventoryArt);
-                        schematicBook.PickUpSound.SetTo(schematicBookTemplate.PickUpSound);
-                        schematicBook.PutDownSound.SetTo(schematicBookTemplate.PutDownSound);
-                    }
-
-                    var bookAdapter = new VirtualMachineAdapter();
-                    var schematicScript = new ScriptEntry();
-                    schematicScript.Name = "HEP_SchematicScript";
-                    schematicScript.Properties.Add(new ScriptObjectProperty()
-                    {
-                        Name = "HEP_CraftingProgress",
-                        Flags = ScriptProperty.Flag.Edited,
-                        Object = new FormLink<ISkyrimMajorRecordGetter>(craftingProgress.FormKey),
-                    });
-                    schematicScript.Properties.Add(new ScriptObjectProperty()
-                    {
-                        Name = "HEP_CraftingThreshold",
-                        Flags = ScriptProperty.Flag.Edited,
-                        Object = new FormLink<ISkyrimMajorRecordGetter>(craftingThreshold.FormKey),
-                    });
-                    schematicScript.Properties.Add(new ScriptObjectProperty()
-                    {
-                        Name = "HEP_CraftingUnlockedPerk",
-                        Flags = ScriptProperty.Flag.Edited,
-                        Object = new FormLink<ISkyrimMajorRecordGetter>(craftingPerk.FormKey),
-                    });
-                    schematicScript.Properties.Add(new ScriptStringProperty()
-                    {
-                        Name = "HEP_RecipeName",
-                        Flags = ScriptProperty.Flag.Edited,
-                        Data = objName,
-                    });
-                    bookAdapter.Scripts.Add(schematicScript);
-                    schematicBook.VirtualMachineAdapter = bookAdapter;
+                    var schematicBook = NewSchematicBook(
+                        state, IdFor("HEP_Schematic", createdItemFormKey), objName,
+                        $"Schematic: {objName} [needs {complexity}]",
+                        $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress.",
+                        schematicBookTemplate, craftingProgress.FormKey, craftingThreshold.FormKey, craftingPerk.FormKey);
 
                     if (breakdownRecipes)
                     {
@@ -1149,7 +1148,25 @@ namespace Hephaestus_reimagined
                 Console.WriteLine($"Hid {hidden} other-mod smelter breakdown recipes (toggle in the Hephaestus MCM).");
             }
 
+            // optional house plans join the same registry, so the menu, the folio and the schematic script handle them
+            if (settings.Gates.HouseBuilding)
+            {
+                foreach (var plan in HouseBuilding.Build(state, schematicBookTemplate))
+                {
+                    schematicItemsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Item));
+                    schematicBooksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Book));
+                    schematicProgressList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Progress));
+                    schematicThresholdList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Threshold));
+                    schematicPerksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Perk));
+                }
+            }
+
             Console.WriteLine(string.Empty);
+            // only with schematics: the folio collects a drawing per learned schematic
+            var folio = settings.Gates.Crafting || settings.Gates.HouseBuilding
+                ? SchematicFolio.Build(state, settings.Folio, schematicItemsList, schematicBooksList, schematicBookTemplate)
+                : null;
+
             Console.WriteLine("Creating MCM quest...");
             var mcmQuest = state.PatchMod.Quests.AddNew("HEP_MCMQuest");
             mcmQuest.Name = "Hephaestus MCM";
@@ -1172,6 +1189,9 @@ namespace Hephaestus_reimagined
             if (settings.HideOtherBreakdowns && breakdownPerks.Count > 0)
                 McmProp("HEP_ShowOtherBreakdowns", showOtherBreakdowns.FormKey); // the toggle only shows with it
             McmProp("PlayerRef", PlayerRefKey);
+            if (folio != null)
+                foreach (var (name, key) in folio.McmProperties())
+                    McmProp(name, key);
 
             var studiedList = satchelPower ? NewList("HEP_StudiedItems") : null; // filled in game
             if (timedStudy)
@@ -1285,6 +1305,9 @@ namespace Hephaestus_reimagined
             // Workaround: https://github.com/Mutagen-Modding/Mutagen/issues/235
             foreach (var rec in state.PatchMod.EnumerateMajorRecords())
                 rec.IsCompressed = false;
+
+            SkippedGearReport.Write(state, itemCOBJs, temperCOBJsCache, IsBlacklisted, i => IsTypeEnabled(i, state.LinkCache),
+                settings.BenchSettings.Select(b => b.BenchKeyword.FormKey).ToHashSet());
 
             // save the FormIDs handed out, so the next run reuses them
             ownAllocator?.Commit();
