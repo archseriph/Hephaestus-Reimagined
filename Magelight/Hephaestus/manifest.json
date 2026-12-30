@@ -1,0 +1,14 @@
+{
+  "modId": "Hephaestus",
+  "name": "Hephaestus Reimagined",
+  "version": "2.1.0",
+  "minHost": "1.11.0",
+  "views": {
+    "folio": {
+      "path": "views/folio/index.html",
+      "layer": "popup",
+      "fullscreen": true,
+      "gamepad": "navigation"
+    }
+  }
+}

@@ -50,6 +50,10 @@ int[] pow2
 int scanPos = 0
 bool scanDone = false
 
+; learned by reading, newest first, for the Magelight portfolio. unseenCount = how many are new since it was last opened.
+Form[] recentItems
+int unseenCount = 0
+
 ; schematic read waiting for the Book Menu to close
 bool pendingRead = false
 string pendingName
@@ -75,6 +79,7 @@ Event OnConfigInit()
     BuildNames()
     RegisterForModEvent("HEP_SchematicRead", "OnSchematicRead")
     StartScan()
+    SetupMagelight()
 EndEvent
 
 Event OnGameReload()
@@ -82,6 +87,7 @@ Event OnGameReload()
     RegisterForModEvent("HEP_SchematicRead", "OnSchematicRead")
     ; running the patcher again can reorder the recipe lists, and the cache is stored by list position
     StartScan()
+    SetupMagelight()      ; Magelight keeps nothing in the save, so its view is set up again on every load
 EndEvent
 
 Event OnConfigOpen()
@@ -283,6 +289,7 @@ Event OnUpdate()
         RegisterForSingleUpdate(0.6)
     else
         scanDone = true
+        MagelightRefresh()
         if again
             RegisterForSingleUpdate(0.5)
         endIf
@@ -350,11 +357,13 @@ Function ProcessPendingSchematic()
         return
     endIf
     float threshold = thresholdGlobal.GetValue()
+    bool learnedNow = false
     float progress = progressGlobal.GetValue() + 1.0
     progressGlobal.SetValue(progress)
     if progress >= threshold
         PlayerRef.AddPerk(craftingPerk)
         Debug.Notification("Recipe learned: " + recipeName)
+        learnedNow = true
         if HEP_SchematicPlates
             AddPlate(i, true)
         endIf
@@ -364,6 +373,10 @@ Function ProcessPendingSchematic()
     endIf
     Debug.Trace("HEP: schematic counted: " + recipeName + " " + (progress as int) + "/" + (threshold as int))
     ClassifyIndex(i)
+    if learnedNow
+        NoteLearned(HEP_SchematicItems.GetAt(i))
+        MagelightRefresh()
+    endIf
 EndFunction
 
 ; ---------------------------------------------------------------- schematics folio
@@ -393,14 +406,226 @@ Function AddPlate(int i, bool a_tell)
     endIf
 EndFunction
 
-; Called by HEP_FolioPower. The same way the study satchel opens.
+; Called by HEP_FolioPower (and Magelight's mod list). Opens the Magelight portfolio when Magelight is installed and the
+; page can open; otherwise the plain folio, the same way the study satchel opens.
 Function OpenFolio()
+    HEP_MagelightFolio ml = MagelightFolio()
+    if ml && ml.IsActive() && ml.Open(LearnedPayload())
+        unseenCount = 0       ; the badges stay on the page until the next list is sent
+        SendSettings(ml)      ; also shows the Study tab when tempering study is on
+        return
+    endIf
     ObjectReference folio = GetFolio()
     if !folio
         return
     endIf
     folio.MoveTo(PlayerRef, 0.0, 0.0, -2000.0)
     folio.Activate(PlayerRef)
+EndFunction
+
+; ---------------------------------------------------------------- Magelight portfolio (optional)
+
+HEP_MagelightFolio Function MagelightFolio()
+    return (self as Quest) as HEP_MagelightFolio      ; None when the patcher didn't add the script
+EndFunction
+
+Function SetupMagelight()
+    HEP_MagelightFolio ml = MagelightFolio()
+    if ml
+        ml.Setup()
+    endIf
+EndFunction
+
+; Keeps the page's list current. Builds nothing unless the page is in use.
+Function MagelightRefresh()
+    HEP_MagelightFolio ml = MagelightFolio()
+    if ml && ml.IsActive()
+        ml.Refresh(LearnedPayload())
+    endIf
+EndFunction
+
+; Forms, not list positions: running the patcher again can reorder the lists.
+Function NoteLearned(Form a_item)
+    if !a_item
+        return
+    endIf
+    if recentItems.Length != 32
+        recentItems = new Form[32]
+    endIf
+    int k = 31
+    while k > 0
+        recentItems[k] = recentItems[k - 1]
+        k -= 1
+    endWhile
+    recentItems[0] = a_item
+    if unseenCount < 32
+        unseenCount += 1
+    endIf
+EndFunction
+
+; "total|done|learned words|started words|unseen:index,index" (30 recipes per word; indices newest first), so the page
+; knows what is learned without Papyrus building a long list of names.
+string Function LearnedPayload()
+    EnsureCache()
+    int total = HEP_SchematicItems.GetSize()
+    if total > MAX_ENTRIES
+        total = MAX_ENTRIES
+    endIf
+    string s = total + "|"
+    if scanDone
+        s += "1|"
+    else
+        s += "0|"
+    endIf
+    int words = (total + 29) / 30
+    s += JoinWords(learnedBits, words) + "|" + JoinWords(startedBits, words) + "|" + unseenCount + ":"
+    int k = 0
+    while k < recentItems.Length
+        if recentItems[k]
+            s += HEP_SchematicItems.Find(recentItems[k]) + ","
+        endIf
+        k += 1
+    endWhile
+    return s
+EndFunction
+
+string Function JoinWords(int[] bits, int words)
+    string s = ""
+    int w = 0
+    while w < words
+        if w > 0
+            s += ","
+        endIf
+        s += bits[w]
+        w += 1
+    endWhile
+    return s
+EndFunction
+
+; The page asks for a tab's data when the player opens that tab, so nothing is read for tabs nobody looks at.
+Function MagelightTab(string a_tab)
+    HEP_MagelightFolio ml = MagelightFolio()
+    if !ml || !ml.IsActive()
+        return
+    endIf
+    EnsureCache()
+    if a_tab == "recipes"
+        SendProgress(ml)
+    elseIf a_tab == "study"
+        SendStudy(ml)
+    elseIf a_tab == "settings"
+        SendSettings(ml)
+    endIf
+EndFunction
+
+; Schematics read / needed for recipes in progress only, 40 per call, as "index:read:needed;"
+Function SendProgress(HEP_MagelightFolio ml)
+    int total = HEP_SchematicItems.GetSize()
+    if total > MAX_ENTRIES
+        total = MAX_ENTRIES
+    endIf
+    int words = (total + 29) / 30
+    ml.Send("hepBeginProgress", "")
+    string chunk = ""
+    int inChunk = 0
+    int w = 0
+    while w < words
+        if startedBits[w] != 0
+            int i = w * 30
+            int stop = i + 30
+            if stop > total
+                stop = total
+            endIf
+            while i < stop
+                if GetBit(startedBits, i) && !GetBit(learnedBits, i)
+                    GlobalVariable need = HEP_SchematicThreshold.GetAt(i) as GlobalVariable
+                    GlobalVariable have = HEP_SchematicProgress.GetAt(i) as GlobalVariable
+                    if need && have
+                        chunk += i + ":" + (have.GetValue() as int) + ":" + (need.GetValue() as int) + ";"
+                        inChunk += 1
+                        if inChunk >= 40
+                            ml.Send("hepAddProgress", chunk)
+                            chunk = ""
+                            inChunk = 0
+                        endIf
+                    endIf
+                endIf
+                i += 1
+            endWhile
+        endIf
+        w += 1
+    endWhile
+    if chunk != ""
+        ml.Send("hepAddProgress", chunk)
+    endIf
+    ml.Send("hepEndProgress", "")
+EndFunction
+
+; Studied items, newest first: "name|tempering text|recipe index". The page splits on the last two "|".
+Function SendStudy(HEP_MagelightFolio ml)
+    if !HEP_StudiedItems
+        ml.Send("hepBeginStudy", "off")
+        return
+    endIf
+    ml.Send("hepBeginStudy", "")
+    int total = HEP_StudiedItems.GetSize()
+    int i = total - 1
+    int sent = 0
+    while i >= 0 && sent < 300
+        Form item = HEP_StudiedItems.GetAt(i)
+        if item
+            ml.Send("hepAddStudy", item.GetName() + "|" + StudyValue(item) + "|" + HEP_SchematicItems.Find(item))
+            sent += 1
+        endIf
+        i -= 1
+    endWhile
+    ml.Send("hepEndStudy", total as string)
+EndFunction
+
+; "hasShowOther|showOther|scan percent|study on"
+Function SendSettings(HEP_MagelightFolio ml)
+    string s = "0|0|"
+    if HEP_ShowOtherBreakdowns
+        if HEP_ShowOtherBreakdowns.GetValue() >= 1.0
+            s = "1|1|"
+        else
+            s = "1|0|"
+        endIf
+    endIf
+    if scanDone
+        s += "100|"
+    else
+        s += ((scanPos * 100) / (HEP_SchematicItems.GetSize() + 1)) + "|"
+    endIf
+    if HEP_StudiedItems
+        s += "1"
+    else
+        s += "0"
+    endIf
+    ml.Send("hepSetSettings", s)
+EndFunction
+
+; The same toggle as the SkyUI Settings page.
+Function MagelightSetting(string a_setting)
+    if a_setting == "showOther=1" && HEP_ShowOtherBreakdowns
+        HEP_ShowOtherBreakdowns.SetValue(1.0)
+    elseIf a_setting == "showOther=0" && HEP_ShowOtherBreakdowns
+        HEP_ShowOtherBreakdowns.SetValue(0.0)
+    endIf
+    HEP_MagelightFolio ml = MagelightFolio()
+    if ml && ml.IsActive()
+        SendSettings(ml)
+    endIf
+EndFunction
+
+; The same as the SkyUI "Rescan all recipes" button. The page gets the new lists when the scan finishes.
+Function MagelightRescan()
+    StartScan()
+    HEP_MagelightFolio ml = MagelightFolio()
+    if ml && ml.IsActive()
+        ml.Refresh(LearnedPayload())
+        SendSettings(ml)
+    endIf
 EndFunction
 
 ; A learned pattern makes every other copy of that schematic useless: remove them all from the player's inventory
@@ -503,10 +728,14 @@ Function AddStudyRow(Form a_item)
     if !a_item
         return
     endIf
+    AddTextOption(a_item.GetName(), StudyValue(a_item), OPTION_FLAG_DISABLED)
+EndFunction
+
+; The tempering text for one studied item, shared with the Magelight Study tab.
+string Function StudyValue(Form a_item)
     int t = HEP_TrackedItems.Find(a_item)
     if t < 0
-        AddTextOption(a_item.GetName(), "No longer tracked", OPTION_FLAG_DISABLED)
-        return
+        return "No longer tracked"
     endIf
     string value
     if Plr().HasPerk(HEP_MasteryPerks.GetAt(t) as Perk)
@@ -530,7 +759,7 @@ Function AddStudyRow(Form a_item)
             value += " (no pattern)"
         endIf
     endIf
-    AddTextOption(a_item.GetName(), value, OPTION_FLAG_DISABLED)
+    return value
 EndFunction
 
 Function ShowSettings()

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<!-- Hephaestus Reimagined for Magelight UI: the schematics portfolio, plus the MCM's Recipes, Study and Settings. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hephaestus</title>
+  <link rel="stylesheet" href="folio.css">
+  <!-- Written by the patcher: window.HEP_PLATES = [[name, type, drawing, source, plugin], ...] in registry order. -->
+  <script src="plates.js"></script>
+</head>
+<body>
+  <div id="book">
+    <header>
+      <h1>Schematics Portfolio</h1>
+      <span id="count"></span>
+      <nav id="tabs">
+        <button type="button" data-tab="folio">Portfolio</button>
+        <button type="button" data-tab="recipes">Recipes</button>
+        <button type="button" data-tab="study" hidden>Study</button>
+        <button type="button" data-tab="settings">Settings</button>
+      </nav>
+      <button id="close" type="button">Close</button>
+    </header>
+
+    <!-- Portfolio: one card per learned schematic -->
+    <section id="tab-folio" class="tab">
+      <div id="gallery">
+        <div class="bar">
+          <input id="search" type="text" placeholder="Search" autocomplete="off">
+          <div id="sort" class="choice">
+            <button type="button" data-v="new" class="on">Newest</button>
+            <button type="button" data-v="name">A to Z</button>
+          </div>
+        </div>
+        <div id="sets" class="choice"></div>
+        <div id="types" class="choice" hidden></div>
+        <p id="empty" class="note" hidden></p>
+        <p class="note scanning" hidden>Still reading your schematics; more will show in a moment.</p>
+        <div id="grid"></div>
+      </div>
+
+      <div id="page" hidden>
+        <div id="sheet"><img id="drawing" alt=""></div>
+        <div id="info">
+          <h2 id="name"></h2>
+          <p id="meta"></p>
+          <p id="from" class="note"></p>
+          <div class="turn">
+            <button id="prev" type="button">&#9664; Previous</button>
+            <button id="next" type="button">Next &#9654;</button>
+          </div>
+          <button id="move" type="button">Move to another section</button>
+          <button id="back" type="button">Back to the portfolio</button>
+        </div>
+      </div>
+
+      <div id="mover" hidden>
+        <p class="note">Put this schematic under:</p>
+        <div id="kinds"></div>
+        <div class="turn">
+          <button id="unmove" type="button" hidden>Back to automatic sorting</button>
+          <button id="cancel" type="button">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-recipes" class="tab" hidden>
+      <div class="bar">
+        <input id="r-search" type="text" placeholder="Search" autocomplete="off">
+        <div id="r-status" class="choice">
+          <button type="button" data-v="progress" class="on">In progress</button>
+          <button type="button" data-v="learned">Learned</button>
+          <button type="button" data-v="all">All tracked</button>
+        </div>
+        <span id="r-count"></span>
+      </div>
+      <div id="r-group" class="choice">
+        <button type="button" data-v="" class="on">All types</button>
+        <button type="button" data-v="Weapons">Weapons</button>
+        <button type="button" data-v="Armor">Armor</button>
+        <button type="button" data-v="Helmets">Helmets</button>
+        <button type="button" data-v="Shields">Shields</button>
+        <button type="button" data-v="Jewelry">Jewelry</button>
+        <button type="button" data-v="Food">Food</button>
+        <button type="button" data-v="House plans">House plans</button>
+        <button type="button" data-v="Add-on pieces">Add-on pieces</button>
+        <button type="button" data-v="Unclassified">Unclassified</button>
+      </div>
+      <p id="r-loading" class="note" hidden>Reading schematic progress...</p>
+      <p class="note scanning" hidden>Still scanning recipes; reopen this tab in a moment.</p>
+      <ol id="r-list" class="rows"></ol>
+    </section>
+
+    <section id="tab-study" class="tab" hidden>
+      <p id="s-head" class="note"></p>
+      <ol id="s-list" class="rows"></ol>
+    </section>
+
+    <section id="tab-settings" class="tab" hidden>
+      <div class="settings">
+        <button id="set-other" type="button" hidden></button>
+        <div><button id="rescan" type="button">Rescan all recipes</button> <span id="scan-state"></span></div>
+        <dl id="totals"></dl>
+        <p class="note">These are the same settings as the Hephaestus page in the Mod Configuration menu.</p>
+      </div>
+    </section>
+  </div>
+  <script src="folio.js"></script>
+</body>
+</html>

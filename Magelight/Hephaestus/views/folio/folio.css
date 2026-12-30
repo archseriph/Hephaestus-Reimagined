@@ -1,0 +1,84 @@
+/* Plain CSS: a leather portfolio holding parchment sheets. The drawings are ink on a transparent background. */
+html { font-size: 1.55vh; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+body { background: rgba(8, 6, 4, 0.6); color: #2e2114; font-family: Georgia, "Times New Roman", serif; }
+[hidden] { display: none !important; }
+
+#book {
+  position: absolute; top: 6vh; bottom: 6vh; left: 8vw; right: 8vw;
+  display: flex; flex-direction: column;
+  background: #3b2718; border: 0.4rem solid #1e130a; border-radius: 1rem;
+  box-shadow: 0 0 0 0.15rem #8a6a3a inset, 0 1rem 3rem rgba(0, 0, 0, 0.7);
+  padding: 1.1rem;
+}
+
+header { display: flex; align-items: center; color: #eadbb8; padding: 0 0.4rem 0.8rem; }
+h1 { margin: 0 1rem 0 0; font-size: 1.9rem; font-weight: normal; letter-spacing: 0.04em; }
+#count { font-style: italic; opacity: 0.75; flex: 1; }
+
+button, input { font: inherit; }
+button { cursor: pointer; border: 0.1rem solid #8a6a3a; border-radius: 0.3rem; background: #e6d5ae; color: #2e2114; padding: 0.35rem 0.9rem; }
+button:hover, button:focus { background: #f6e9c8; outline: 0.15rem solid #d9a94a; }
+button.on { background: #6b2f1c; color: #f6e9c8; border-color: #d9a94a; }
+header button { margin-left: 0.4rem; }
+#close { margin-left: 1.6rem; }
+
+.tab {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  background: #d9c59a; border-radius: 0.5rem; padding: 1rem;
+  box-shadow: 0 0 3rem rgba(90, 60, 25, 0.45) inset;
+}
+.bar { display: flex; align-items: center; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.bar input { width: 16rem; margin-right: 1rem; padding: 0.35rem 0.6rem; border: 0.1rem solid #8a6a3a; border-radius: 0.3rem; background: #f3e7c6; color: #2e2114; }
+.choice { display: flex; flex-wrap: wrap; align-items: center; }
+.choice button { margin: 0 0.35rem 0.35rem 0; }
+.bar .choice button { margin-bottom: 0; }
+.note { font-style: italic; margin: 0.6rem 0; color: #5a4428; }
+
+#gallery { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#grid { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-wrap: wrap; align-content: flex-start; padding-top: 0.3rem; }
+#grid button.card {
+  position: relative; width: 11.5rem; height: 17rem; margin: 0 0.8rem 0.8rem 0; padding: 0.5rem;
+  display: flex; flex-direction: column; align-items: center;
+  background: #efe1bb; border: 0.1rem solid #8a6a3a; border-radius: 0.3rem;
+  box-shadow: 0.2rem 0.25rem 0.5rem rgba(50, 30, 10, 0.35);
+}
+#grid button.card:hover, #grid button.card:focus { background: #f9eecd; }
+.card img { width: 100%; height: 12.6rem; object-fit: contain; }
+.card .title { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.15; text-align: center; max-height: 2.3em; overflow: hidden; }
+.card .badge {
+  position: absolute; top: 0.4rem; right: 0.4rem; font-size: 0.8rem;
+  background: #7a2a17; color: #f6e9c8; border-radius: 0.25rem; padding: 0.1rem 0.4rem;
+}
+
+#page { flex: 1; min-height: 0; display: flex; }
+#sheet {
+  flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center;
+  background: #efe1bb; border: 0.1rem solid #8a6a3a; border-radius: 0.3rem; padding: 1rem;
+}
+#sheet img { max-width: 100%; max-height: 100%; height: 100%; object-fit: contain; }
+#info { width: 20rem; padding: 0.5rem 0 0 1.4rem; display: flex; flex-direction: column; align-items: flex-start; }
+h2 { margin: 0 0 0.4rem; font-size: 1.8rem; font-weight: normal; border-bottom: 0.15rem solid #8a6a3a; align-self: stretch; }
+#info p { margin: 0.3rem 0; }
+.turn { display: flex; margin: 1.5rem 0 0.6rem; }
+.turn button { margin-right: 0.5rem; }
+
+.rows { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; justify-content: space-between; align-items: center; padding: 0.4rem 0.6rem; border-bottom: 0.08rem solid rgba(138, 106, 58, 0.45); }
+.rows .val { display: flex; align-items: center; text-align: right; color: #5a4428; }
+.bar-track { display: inline-block; width: 8rem; height: 0.6rem; margin-left: 0.8rem; background: #f3e7c6; border: 0.08rem solid #8a6a3a; border-radius: 0.3rem; overflow: hidden; }
+.bar-track i { display: block; height: 100%; background: #7a2a17; }
+
+.settings > * { margin-bottom: 1rem; }
+dl { display: flex; flex-wrap: wrap; width: 28rem; margin: 0 0 1rem; }
+dt { width: 22rem; margin-bottom: 0.3rem; }
+dd { width: 6rem; margin: 0 0 0.3rem; text-align: right; }
+
+::-webkit-scrollbar { width: 0.8rem; }
+::-webkit-scrollbar-thumb { background: #8a6a3a; border-radius: 0.4rem; }
+::-webkit-scrollbar-track { background: rgba(138, 106, 58, 0.2); }
+#grid:focus, .rows:focus { outline: none; }
+#move { margin-bottom: 0.6rem; }
+#tab-folio { position: relative; }
+#mover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow-y: auto; background: #d9c59a; padding: 1rem; border-radius: 0.5rem; }
+h3 { margin: 0.6rem 0 0.3rem; font-size: 1.1rem; font-weight: normal; }

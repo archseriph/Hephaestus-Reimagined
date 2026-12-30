@@ -1166,6 +1166,8 @@ namespace Hephaestus_reimagined
             var folio = settings.Gates.Crafting || settings.Gates.HouseBuilding
                 ? SchematicFolio.Build(state, settings.Folio, schematicItemsList, schematicBooksList, schematicBookTemplate)
                 : null;
+            if (folio != null && settings.Folio.MagelightPage)
+                MagelightFolio.Write(state, schematicItemsList, settings.Folio.CommunityDrawings);
 
             Console.WriteLine("Creating MCM quest...");
             var mcmQuest = state.PatchMod.Quests.AddNew("HEP_MCMQuest");
@@ -1210,6 +1212,8 @@ namespace Hephaestus_reimagined
             }
             var mcmAdapter = new QuestAdapter();
             mcmAdapter.Scripts.Add(mcmScript);
+            if (folio != null && settings.Folio.MagelightPage)
+                mcmAdapter.Scripts.Add(new ScriptEntry() { Name = "HEP_MagelightFolio" });
             AddPlayerAlias(mcmQuest, mcmAdapter, "SKI_PlayerLoadGameAlias", PlayerRefKey);
             mcmQuest.VirtualMachineAdapter = mcmAdapter;
 

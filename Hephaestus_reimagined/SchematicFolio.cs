@@ -27,6 +27,10 @@ namespace Hephaestus_reimagined
         [SynthesisDescription("Collect a drawing of every learned schematic in a folio the player can open with a power.")]
         public bool Enabled { get; set; } = false;
 
+        [SynthesisSettingName("Magelight portfolio page")]
+        [SynthesisDescription("With the folio on: if Magelight UI is installed, the folio power opens a portfolio of every learned drawing. Without Magelight it opens the book folio.")]
+        public bool MagelightPage { get; set; } = true;
+
         [SynthesisSettingName("Use installed community drawings")]
         [SynthesisDescription("Use drawings from Textures\\HEP\\Schematics\\Items and \\Sets when they are installed. Off uses only the generic set.")]
         public bool CommunityDrawings { get; set; } = true;
@@ -152,9 +156,18 @@ namespace Hephaestus_reimagined
             // before the keywords: crossbows usually carry WeapTypeBow too
             if (item is IWeaponGetter w && w.Data?.AnimationType == WeaponAnimationType.Crossbow) return "Crossbow";
             var keywords = KeywordIds(state, item);
+            // modular pieces on the extra slots often carry a body-part keyword for their armor rating; ignore it there
+            if (item is IArmorGetter armor)
+            {
+                var slots = (uint)(armor.BodyTemplate?.FirstPersonFlags ?? 0);
+                if (slots != 0 && (slots & GearType.MainSlots) == 0 && !keywords.Contains("ClothingRing")
+                    && !keywords.Contains("ClothingNecklace") && !keywords.Contains("ArmorShield"))
+                    return GearType.ForExtraPiece(armor.Name?.String ?? armor.EditorID ?? "", slots);
+            }
             foreach (var (kw, type) in TypeKeywords)
                 if (keywords.Contains(kw)) return type;
-            return item is IWeaponGetter ? "Weapon" : "Armor";
+            if (item is IArmorGetter piece) return GearType.ForMainPiece((uint)(piece.BodyTemplate?.FirstPersonFlags ?? 0));
+            return item is IWeaponGetter ? "Weapon" : "Unclassified";
         }
 
         internal static HashSet<string> KeywordIds(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, IItemGetter? item)
