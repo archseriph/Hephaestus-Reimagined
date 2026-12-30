@@ -53,8 +53,22 @@ namespace Hephaestus_reimagined
         BenchVisits,
     }
 
+    public enum RecipeLearningStyle
+    {
+        Schematics,
+        Study,
+    }
+
     public class StudySettings
     {
+        [SynthesisSettingName("How crafting recipes are learned")]
+        [SynthesisDescription("Schematics: collect enough schematics, from loot or by taking the item apart. Study: put the item in the satchel and study it, without destroying it, then study it again to learn tempering. Each schematic you find and read takes one hour off the study.")]
+        public RecipeLearningStyle RecipeLearning { get; set; } = RecipeLearningStyle.Schematics;
+
+        [SynthesisSettingName("Recipe study: hours per schematic the item needs")]
+        [SynthesisTooltip("Only when recipes are learned by study. An item that needs 4 schematics takes 4 hours at 1.0 and 6 hours at 1.5.")]
+        public float RecipeHoursPerSchematic { get; set; } = 1f;
+
         [SynthesisSettingName("How tempering is studied")]
         [SynthesisDescription("TimedStudy: use the Study Item power and put one item in the satchel, to study it for a number of hours or take it apart for a schematic. BenchVisits: each time you open a crafting bench, carried items gain progress (no power or satchel).")]
         public TemperStudyStyle Style { get; set; } = TemperStudyStyle.TimedStudy;
@@ -163,7 +177,7 @@ namespace Hephaestus_reimagined
         [SynthesisSettingName("What is gated")]
         public GateSettings Gates { get; set; } = new();
 
-        [SynthesisSettingName("Studying to temper")]
+        [SynthesisSettingName("Studying (recipes and tempering)")]
         public StudySettings Study { get; set; } = new();
 
         [SynthesisSettingName("Item types")]
@@ -254,7 +268,7 @@ namespace Hephaestus_reimagined
         public List<IFormLinkGetter<IKeywordGetter>> FactionKeywords { get; set; } = new();
 
         [SynthesisSettingName("Hide other mods' breakdown recipes when a schematic breakdown exists")]
-        [SynthesisDescription("Only when smelter breakdown recipes are added (bench visits, or turned on under Studying to temper). Smelter recipes from other mods (e.g. Paths of Empyrean) that break down an item Hephaestus already turns into a schematic are hidden, so the smelter shows one entry per item. The MCM has a toggle to show them again.")]
+        [SynthesisDescription("Only when smelter breakdown recipes are added (bench visits, or turned on under Studying (recipes and tempering)). Smelter recipes from other mods (e.g. Paths of Empyrean) that break down an item Hephaestus already turns into a schematic are hidden, so the smelter shows one entry per item. The MCM has a toggle to show them again.")]
         public bool HideOtherBreakdowns { get; set; } = true;
 
         [SynthesisSettingName("Schematics folio")]

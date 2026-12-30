@@ -43,7 +43,8 @@
   var learned = [], started = [], isLearned = {};
   var recentRank = {};       // index -> 0 for the last learned
   var unseen = {};           // index -> true: learned since the portfolio was last opened
-  var progress = {};         // index -> [read, needed]
+  var progress = {};         // index -> [done, needed], in schematics or in hours of study
+  var inHours = false;       // recipes are learned by study
   var pick = { sort: "new", set: "", type: "", status: "progress", group: "" };
   var drawn = 0;
   var shown = [], current = -1;
@@ -214,7 +215,7 @@
     addCards(BATCH);
     $("empty").hidden = shown.length > 0;
     $("empty").textContent = learned.length === 0
-      ? "Nothing here yet. Read schematics or break down gear, and each pattern you learn is added to your portfolio."
+      ? "Nothing here yet. Each pattern you learn, from schematics or study, is added to your portfolio."
       : "Nothing matches.";
   }
 
@@ -340,7 +341,11 @@
 
   // ---------------------------------------------------------------- Recipes
 
-  window.hepBeginProgress = function () { progress = {}; $("r-loading").hidden = false; };
+  window.hepBeginProgress = function (unit) {
+    inHours = String(unit || "").toLowerCase() === "hours";
+    progress = {};
+    $("r-loading").hidden = false;
+  };
   window.hepAddProgress = function (chunk) {
     String(chunk || "").split(";").forEach(function (row) {
       var f = row.split(":");
@@ -366,7 +371,7 @@
         val.textContent = "Learned";
       } else if (progress[i]) {
         var have = progress[i][0], need = Math.max(1, progress[i][1]);
-        val.textContent = have + " / " + need + " schematics";
+        val.textContent = inHours ? Math.max(0, need - have) + " h of study left" : have + " / " + need + " schematics";
         var bar = el("span", "bar-track"), fill = el("i");
         fill.style.width = Math.min(100, Math.round(100 * have / need)) + "%";
         bar.appendChild(fill);

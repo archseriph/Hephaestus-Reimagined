@@ -299,12 +299,15 @@ namespace Hephaestus_reimagined
             return message;
         }
 
-        // The satchel: a lesser power, a container that takes one item, the two windows, and the quest that runs them.
+        // The satchel: a lesser power, a container that takes one item, its windows, and the quest that runs them.
         private static void AddTimedStudy(
             IPatcherState<ISkyrimMod, ISkyrimModGetter> state,
             FormKey playerRef,
             IEnumerable<(string Name, FormKey Key)> lists,
-            FormKey studied)
+            FormKey studied,
+            FormKey recipeRate,
+            bool studyRecipes,
+            bool temperAtBench)
         {
             var mod = state.PatchMod;
             var hoursLeft = NewGlobal(state, "HEP_StudyRemaining", 0f);
@@ -315,6 +318,14 @@ namespace Hephaestus_reimagined
             var unknown = NewStudyMessage(state, "HEP_StudyMessageUnknown",
                 "You do not know how this is made, so studying it takes longer.\n\nStudy still needed: %.0f of %.0f hours.\nHow long do you study?",
                 hoursLeft.FormKey);
+            var pattern = NewStudyMessage(state, "HEP_PatternMessage",
+                "You do not know how this is made. Study it to work out the pattern.\n\nStudy still needed: %.0f of %.0f hours.\nHow long do you study?",
+                hoursLeft.FormKey);
+
+            // not empty: tempering is learned by bench visits, so the satchel does not offer it
+            var benchTempering = mod.FormLists.AddNew("HEP_BenchTempering");
+            if (temperAtBench)
+                benchTempering.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(hoursLeft.FormKey));
 
             // asked when the item can be taken apart; button numbers are what Show() reports
             var canStudy = NewGlobal(state, "HEP_CanStudy", 0f);
@@ -346,7 +357,10 @@ namespace Hephaestus_reimagined
             effect.Archetype = new MagicEffectArchetype(MagicEffectArchetype.TypeEnum.Script);
             effect.CastType = CastType.FireAndForget;
             effect.TargetType = TargetType.Self;
-            effect.Description = "Put one item in the satchel to study it or take it apart.";
+            var powerText = studyRecipes
+                ? "Put one item in the satchel to study it."
+                : "Put one item in the satchel to study it or take it apart.";
+            effect.Description = powerText;
             var powerScript = new ScriptEntry() { Name = "HEP_StudyPower" };
             powerScript.Properties.Add(ObjectProperty("StudyQuest", quest.FormKey));
             var effectAdapter = new VirtualMachineAdapter();
@@ -355,7 +369,7 @@ namespace Hephaestus_reimagined
 
             var power = mod.Spells.AddNew("HEP_StudySpell");
             power.Name = "Study Item";
-            power.Description = "Put one item in the satchel to study it or take it apart.";
+            power.Description = powerText;
             power.Type = SpellType.LesserPower;
             power.CastType = CastType.FireAndForget;
             power.TargetType = TargetType.Self;
@@ -394,6 +408,9 @@ namespace Hephaestus_reimagined
             script.Properties.Add(ObjectProperty("HEP_StudyMessage", known.FormKey));
             script.Properties.Add(ObjectProperty("HEP_StudyMessageUnknown", unknown.FormKey));
             script.Properties.Add(ObjectProperty("HEP_ActionMessage", action.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_PatternMessage", pattern.FormKey));
+            script.Properties.Add(ObjectProperty("HEP_RecipeStudyRate", recipeRate));
+            script.Properties.Add(ObjectProperty("HEP_BenchTempering", benchTempering.FormKey));
             script.Properties.Add(ObjectProperty("HEP_CanStudy", canStudy.FormKey));
             script.Properties.Add(ObjectProperty("HEP_Smelters", smelters.FormKey));
             script.Properties.Add(new ScriptBoolProperty()
@@ -684,9 +701,11 @@ namespace Hephaestus_reimagined
 
             FormList NewList(string editorId) => state.PatchMod.FormLists.AddNew(editorId);
 
-            bool satchelPower = settings.Study.Style == TemperStudyStyle.TimedStudy
-                && (settings.Gates.Tempering || settings.Gates.Crafting);
-            bool timedStudy = satchelPower && settings.Gates.Tempering;
+            bool studyRecipes = settings.Study.RecipeLearning == RecipeLearningStyle.Study && settings.Gates.Crafting;
+            // learning recipes by study needs the satchel, whichever way tempering is learned
+            bool satchelPower = studyRecipes
+                || (settings.Study.Style == TemperStudyStyle.TimedStudy && (settings.Gates.Tempering || settings.Gates.Crafting));
+            bool timedStudy = settings.Study.Style == TemperStudyStyle.TimedStudy && settings.Gates.Tempering;
             // the satchel takes things apart itself; without it the bench recipes are the only way
             bool breakdownRecipes = !satchelPower || settings.Study.BreakdownRecipes;
 
@@ -705,6 +724,15 @@ namespace Hephaestus_reimagined
             var schematicProgressList = NewList("HEP_SchematicProgress");
             var schematicThresholdList = NewList("HEP_SchematicThreshold");
             var schematicPerksList = NewList("HEP_SchematicPerks");
+
+            // The scripts read the recipe study rate from this record's name (0 = recipes come from schematics only).
+            // A name is read from the plugin on every load, so a changed setting also reaches an existing save.
+            var recipeHours = studyRecipes
+                ? Math.Max(0.1f, settings.Study.RecipeHoursPerSchematic * settings.Balance.StudyMultiplier)
+                : 0f;
+            var recipeRate = state.PatchMod.Messages.AddNew("HEP_RecipeStudyRate");
+            recipeRate.Name = recipeHours.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            recipeRate.Description = "Hephaestus: hours of study per schematic. Never shown.";
 
             // 0 = other mods' smelter breakdown recipes are hidden where a schematic breakdown exists; the MCM flips it.
             var showOtherBreakdowns = NewGlobal(state, "HEP_ShowOtherBreakdowns", 0.0f);
@@ -909,8 +937,13 @@ namespace Hephaestus_reimagined
 
                     var schematicBook = NewSchematicBook(
                         state, IdFor("HEP_Schematic", createdItemFormKey), objName,
-                        $"Schematic: {objName} [needs {complexity}]",
-                        $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress.",
+                        // the menu finds a read schematic by the part before " ["
+                        studyRecipes
+                            ? $"Schematic: {objName} [{(int)Math.Ceiling(complexity * recipeHours - 0.01)} h study]"
+                            : $"Schematic: {objName} [needs {complexity}]",
+                        studyRecipes
+                            ? $"Detailed schematics for crafting {objName}.\n\nReading them takes 1 hour off the study needed to learn it."
+                            : $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress.",
                         schematicBookTemplate, craftingProgress.FormKey, craftingThreshold.FormKey, craftingPerk.FormKey);
 
                     if (breakdownRecipes)
@@ -1148,11 +1181,15 @@ namespace Hephaestus_reimagined
                 Console.WriteLine($"Hid {hidden} other-mod smelter breakdown recipes (toggle in the Hephaestus MCM).");
             }
 
+            // house plans are only ever read, never studied: the menu needs to tell them apart
+            var houseItems = NewList("HEP_HouseItems");
+
             // optional house plans join the same registry, so the menu, the folio and the schematic script handle them
             if (settings.Gates.HouseBuilding)
             {
                 foreach (var plan in HouseBuilding.Build(state, schematicBookTemplate))
                 {
+                    houseItems.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Item));
                     schematicItemsList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Item));
                     schematicBooksList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Book));
                     schematicProgressList.Items.Add(new FormLink<ISkyrimMajorRecordGetter>(plan.Progress));
@@ -1191,6 +1228,8 @@ namespace Hephaestus_reimagined
             if (settings.HideOtherBreakdowns && breakdownPerks.Count > 0)
                 McmProp("HEP_ShowOtherBreakdowns", showOtherBreakdowns.FormKey); // the toggle only shows with it
             McmProp("PlayerRef", PlayerRefKey);
+            McmProp("HEP_RecipeStudyRate", recipeRate.FormKey);
+            McmProp("HEP_HouseItems", houseItems.FormKey);
             if (folio != null)
                 foreach (var (name, key) in folio.McmProperties())
                     McmProp(name, key);
@@ -1243,13 +1282,16 @@ namespace Hephaestus_reimagined
                     ("HEP_SchematicItems", schematicItemsList.FormKey),
                     ("HEP_SchematicPerks", schematicPerksList.FormKey),
                     ("HEP_SchematicBooks", schematicBooksList.FormKey),
+                    ("HEP_SchematicProgress", schematicProgressList.FormKey),
+                    ("HEP_SchematicThreshold", schematicThresholdList.FormKey),
                     ("HEP_VariantItems", variantItems.FormKey),
                     ("HEP_VariantBases", variantBases.FormKey),
                     ("HEP_AddonKeys", addonKeys.FormKey),
                     ("HEP_AddonBases", addonBases.FormKey),
-                }, studiedList!.FormKey);
+                }, studiedList!.FormKey, recipeRate.FormKey, studyRecipes, temperAtBench: !timedStudy);
             }
-            else if (settings.Gates.Tempering)
+
+            if (!timedStudy && settings.Gates.Tempering)
             {
                 Console.WriteLine(string.Empty);
                 Console.WriteLine("Creating mastery quest and player alias...");

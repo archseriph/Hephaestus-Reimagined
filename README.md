@@ -54,6 +54,8 @@ You get a lesser power called **Study Item**. Cast it and put one item in the sa
 
 An enchanted version of an item works for both, and counts as the plain item.
 
+**Learning recipes by study instead.** Set **How crafting recipes are learned** to **Study** if you would rather not destroy items or hunt for copies. The first study of an item teaches you its recipe, the next teaches you to temper it, and nothing is taken apart. Recipe study takes one hour for each schematic the item needs (adjustable; 1.5 is a slower game). Each schematic you find and read takes one hour off; turn off loot schematics if you want study to be the only way.
+
 No smelter or cooking pot breakdown recipes are added. You can turn them on if you want them too; they take plain items only.
 
 You can't use the satchel in combat or while trespassing.
@@ -67,7 +69,7 @@ Everything here makes the patch touch more or less of your load order, or change
 | Setting | What it does |
 | --- | --- |
 | **What is gated** | Turn crafting (schematics) or tempering (study) off separately. Tempering only gives a much smaller patch with no loot changes. |
-| **Studying to temper** | Timed study or bench visits, hours per schematic and per material tier, the Daedric and artifact extra, the unknown-pattern multiplier, whether tempering also needs the recipe, whether taking apart needs a smelter, and whether breakdown recipes are added as well. |
+| **Studying (recipes and tempering)** | Recipes from schematics or by study (with its hours per schematic), timed study or bench visits for tempering, hours per schematic and per material tier, the Daedric and artifact extra, the unknown-pattern multiplier, whether tempering also needs the recipe, whether taking apart needs a smelter, and whether breakdown recipes are added as well. |
 | **Item types** | Weapons, armor, jewelry, food. Wigs are skipped by default. |
 | **Hearthfire house building** | Under *What is gated*, off by default. The small house, the main hall and each of the nine wing additions need their plan read once before the drafting table offers them. General goods merchants and caravans sell the plans. |
 | **Crafting furniture** | Which benches are gated: forge, tanning rack, cooking pot and the Dawnguard crossbow bench. If you saved your settings with an earlier version, add `DLC1CraftingDawnguard` yourself. |

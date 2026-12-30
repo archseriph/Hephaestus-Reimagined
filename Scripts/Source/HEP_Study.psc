@@ -1,6 +1,6 @@
 Scriptname HEP_Study extends Quest
-{The Study Item power opens a satchel. One item goes in, to be studied for a number of hours (learning to temper it)
-or taken apart for a schematic.}
+{The Study Item power opens a satchel. One item goes in, to be studied for a number of hours (learning its recipe, if
+recipes are learned by study, then how to temper it) or taken apart for a schematic.}
 
 FormList Property HEP_TrackedItems Auto
 FormList Property HEP_MasteryPerks Auto
@@ -26,6 +26,11 @@ Message Property HEP_StudyMessage Auto
 Message Property HEP_StudyMessageUnknown Auto
 GlobalVariable Property GameHour Auto
 Actor Property PlayerRef Auto
+FormList Property HEP_SchematicProgress Auto
+FormList Property HEP_SchematicThreshold Auto
+Message Property HEP_PatternMessage Auto          ; how long to study for the recipe
+Message Property HEP_RecipeStudyRate Auto         ; its name is the hours per schematic; 0 = schematics only
+FormList Property HEP_BenchTempering Auto         ; not empty: tempering is learned at the bench, not here
 
 bool busy
 ObjectReference satchel
@@ -74,11 +79,26 @@ Function UseSatchel()
     endIf
 
     int t = FindIn(HEP_TrackedItems, item)
+    if HEP_BenchTempering && HEP_BenchTempering.GetSize() > 0
+        t = -1
+    endIf
     bool canStudy = false
     if t >= 0
         canStudy = !PlayerRef.HasPerk(HEP_MasteryPerks.GetAt(t) as Perk)
     endIf
     int s = FindIn(HEP_SchematicItems, item)
+    ; recipes learned by study: the recipe comes first, and nothing is taken apart
+    float rate = 0.0
+    if HEP_RecipeStudyRate
+        rate = HEP_RecipeStudyRate.GetName() as float
+    endIf
+    if rate > 0.0 && s >= 0
+        if !PlayerRef.HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
+            ReturnSatchel()
+            StudyRecipe(s, rate)
+            return
+        endIf
+    endIf
     bool canTakeApart = false
     if s >= 0
         canTakeApart = !PlayerRef.HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
@@ -131,6 +151,46 @@ Function TakeApart(Form a_item, int s)
     endIf
     bag.RemoveItem(a_item, 1, true)
     PlayerRef.AddItem(schematicBook, 1)
+EndFunction
+
+; Study towards the recipe. It fills the same count as reading schematics, a_rate hours to each one.
+Function StudyRecipe(int s, float a_rate)
+    Form baseItem = HEP_SchematicItems.GetAt(s)
+    GlobalVariable have = HEP_SchematicProgress.GetAt(s) as GlobalVariable
+    GlobalVariable need = HEP_SchematicThreshold.GetAt(s) as GlobalVariable
+    HEP_MCM mcm = Quest.GetQuest("HEP_MCMQuest") as HEP_MCM
+    if !have || !need || !mcm
+        return
+    endIf
+    float schematics = need.GetValue()
+    int hoursTotal = Math.Ceiling(schematics * a_rate - 0.01)
+    int hoursLeft = Math.Ceiling((schematics - have.GetValue()) * a_rate - 0.01)
+    if hoursLeft <= 0
+        mcm.RecipeStudied(s, schematics)
+        return
+    endIf
+
+    HEP_StudyRemaining.SetValue(hoursLeft)
+    int choice = HEP_PatternMessage.Show(hoursLeft, hoursTotal)
+    if choice <= 0
+        return
+    endIf
+    int hours = choice
+    if choice > 7 || hours > hoursLeft      ; button 8 is "Until finished"
+        hours = hoursLeft
+    endIf
+
+    PassTime(hours)
+
+    float gained = hours / a_rate
+    if hours >= hoursLeft
+        gained = schematics      ; finished: no rounding left over
+    endIf
+    mcm.RecipeStudied(s, gained)
+    if !PlayerRef.HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
+        int after = Math.Ceiling((schematics - have.GetValue()) * a_rate - 0.01)
+        Debug.Notification(baseItem.GetName() + ": " + after + " more hour(s) of study to learn the recipe")
+    endIf
 EndFunction
 
 Function Study(int i)

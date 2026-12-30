@@ -16,6 +16,8 @@ FormList Property HEP_MasteryPerks Auto
 FormList Property HEP_ProgressGlobals Auto
 FormList Property HEP_ThresholdGlobals Auto
 float Property HEP_UnknownPatternMultiplier = 2.0 Auto
+Message Property HEP_RecipeStudyRate Auto      ; its name is the recipe study hours per schematic; 0 = schematics only
+FormList Property HEP_HouseItems Auto          ; schematic entries that are house plans: read, never studied
 ; Schematics folio (optional, filled by the patcher only when the folio setting is on; None otherwise)
 FormList Property HEP_SchematicPlates Auto      ; parallel to HEP_SchematicItems: the drawing plate of each recipe
 Container Property HEP_SchematicFolioBase Auto
@@ -129,6 +131,21 @@ Actor Function Plr()
         return PlayerRef
     endIf
     return Game.GetPlayer()
+EndFunction
+
+; Hours of study per schematic, or 0 when recipes are not learned by study.
+float Function RecipeHours()
+    if HEP_RecipeStudyRate
+        return HEP_RecipeStudyRate.GetName() as float
+    endIf
+    return 0.0
+EndFunction
+
+; Whole hours of study still needed for recipe i.
+int Function RecipeHoursLeft(int i, float a_rate)
+    float need = (HEP_SchematicThreshold.GetAt(i) as GlobalVariable).GetValue()
+    float have = (HEP_SchematicProgress.GetAt(i) as GlobalVariable).GetValue()
+    return Math.Ceiling((need - have) * a_rate - 0.01)
 EndFunction
 
 ; ---------------------------------------------------------------- bit cache (script instructions only, no native calls)
@@ -344,34 +361,65 @@ Function ProcessPendingSchematic()
         return
     endIf
     Form schematicBook = HEP_SchematicBooks.GetAt(i)
-    GlobalVariable progressGlobal = HEP_SchematicProgress.GetAt(i) as GlobalVariable
-    GlobalVariable thresholdGlobal = HEP_SchematicThreshold.GetAt(i) as GlobalVariable
-    Perk craftingPerk = HEP_SchematicPerks.GetAt(i) as Perk
     if recipeName == ""
         recipeName = schematicBook.GetName()
     endIf
     PlayerRef.RemoveItem(schematicBook, 1, true)
-    if PlayerRef.HasPerk(craftingPerk)
+    if PlayerRef.HasPerk(HEP_SchematicPerks.GetAt(i) as Perk)
         Debug.Notification(recipeName + ": recipe already known")
         DiscardSpares(schematicBook, recipeName)
         return
     endIf
-    float threshold = thresholdGlobal.GetValue()
+    ; progress is counted in schematics. When recipes are learned by study, a found schematic takes one hour off.
+    float amount = 1.0
+    float rate = RecipeHours()
+    if rate > 0.0 && !IsHousePlan(i)
+        amount = 1.0 / rate
+    endIf
+    CountProgress(i, amount, recipeName, false)
+EndFunction
+
+bool Function IsHousePlan(int i)
+    return HEP_HouseItems && HEP_HouseItems.Find(HEP_SchematicItems.GetAt(i)) >= 0
+EndFunction
+
+; Called by HEP_Study. Studying the item counts towards the same total as reading its schematics.
+Function RecipeStudied(int i, float a_schematics)
+    EnsureCache()
+    CountProgress(i, a_schematics, HEP_SchematicItems.GetAt(i).GetName(), true)
+EndFunction
+
+; Adds to recipe i's progress and teaches it once complete.
+Function CountProgress(int i, float a_amount, string a_name, bool a_studied)
+    Perk craftingPerk = HEP_SchematicPerks.GetAt(i) as Perk
+    if PlayerRef.HasPerk(craftingPerk)
+        return
+    endIf
+    Form schematicBook = HEP_SchematicBooks.GetAt(i)
+    GlobalVariable progressGlobal = HEP_SchematicProgress.GetAt(i) as GlobalVariable
+    float threshold = (HEP_SchematicThreshold.GetAt(i) as GlobalVariable).GetValue()
     bool learnedNow = false
-    float progress = progressGlobal.GetValue() + 1.0
-    progressGlobal.SetValue(progress)
-    if progress >= threshold
-        PlayerRef.AddPerk(craftingPerk)
-        Debug.Notification("Recipe learned: " + recipeName)
+    float progress = progressGlobal.GetValue() + a_amount
+    if progress >= threshold - 0.001
+        progress = threshold
         learnedNow = true
+    endIf
+    progressGlobal.SetValue(progress)
+    if learnedNow
+        PlayerRef.AddPerk(craftingPerk)
+        Debug.Notification("Recipe learned: " + a_name)
         if HEP_SchematicPlates
             AddPlate(i, true)
         endIf
-        DiscardSpares(schematicBook, recipeName)
-    else
-        Debug.Notification(recipeName + " schematics: " + (progress as int) + "/" + (threshold as int))
+        DiscardSpares(schematicBook, a_name)
+    elseIf !a_studied
+        if RecipeHours() > 0.0
+            Debug.Notification(a_name + ": " + RecipeHoursLeft(i, RecipeHours()) + " h of study left")
+        else
+            Debug.Notification(a_name + " schematics: " + (progress as int) + "/" + (threshold as int))
+        endIf
     endIf
-    Debug.Trace("HEP: schematic counted: " + recipeName + " " + (progress as int) + "/" + (threshold as int))
+    Debug.Trace("HEP: recipe progress: " + a_name + " " + progress + "/" + threshold)
     ClassifyIndex(i)
     if learnedNow
         NoteLearned(HEP_SchematicItems.GetAt(i))
@@ -525,7 +573,12 @@ Function SendProgress(HEP_MagelightFolio ml)
         total = MAX_ENTRIES
     endIf
     int words = (total + 29) / 30
-    ml.Send("hepBeginProgress", "")
+    float hours = RecipeHours()
+    if hours > 0.0
+        ml.Send("hepBeginProgress", "hours")
+    else
+        ml.Send("hepBeginProgress", "")
+    endIf
     string chunk = ""
     int inChunk = 0
     int w = 0
@@ -541,7 +594,12 @@ Function SendProgress(HEP_MagelightFolio ml)
                     GlobalVariable need = HEP_SchematicThreshold.GetAt(i) as GlobalVariable
                     GlobalVariable have = HEP_SchematicProgress.GetAt(i) as GlobalVariable
                     if need && have
-                        chunk += i + ":" + (have.GetValue() as int) + ":" + (need.GetValue() as int) + ";"
+                        if hours > 0.0
+                            int allHours = Math.Ceiling(need.GetValue() * hours - 0.01)
+                            chunk += i + ":" + (allHours - RecipeHoursLeft(i, hours)) + ":" + allHours + ";"
+                        else
+                            chunk += i + ":" + (have.GetValue() as int) + ":" + (need.GetValue() as int) + ";"
+                        endIf
                         inChunk += 1
                         if inChunk >= 40
                             ml.Send("hepAddProgress", chunk)
@@ -745,7 +803,7 @@ string Function StudyValue(Form a_item)
         float have = (HEP_ProgressGlobals.GetAt(t) as GlobalVariable).GetValue()
         float rate = 1.0
         int s = HEP_SchematicItems.Find(a_item)
-        if s >= 0
+        if s >= 0 && RecipeHours() <= 0.0      ; recipes learned by study come before tempering: no penalty
             if !Plr().HasPerk(HEP_SchematicPerks.GetAt(s) as Perk)
                 rate = HEP_UnknownPatternMultiplier
             endIf
@@ -905,6 +963,8 @@ Function AddRecipeRow(int i)
     string value
     if GetBit(learnedBits, i)
         value = "Learned"
+    elseIf RecipeHours() > 0.0
+        value = RecipeHoursLeft(i, RecipeHours()) + " h of study left"
     else
         float need = (HEP_SchematicThreshold.GetAt(i) as GlobalVariable).GetValue()
         float have = (HEP_SchematicProgress.GetAt(i) as GlobalVariable).GetValue()
@@ -990,7 +1050,7 @@ EndEvent
 
 Event OnOptionHighlight(int option)
     if option == oStatus
-        SetInfoText("Filter recipes by how far along you are. A recipe unlocks once you have read enough of its schematics.")
+        SetInfoText("Filter recipes by how far along you are. A recipe unlocks once you have read enough of its schematics, or studied the item long enough if your patch allows it.")
     elseIf option == oCategory
         SetInfoText("Filter recipes by item type.")
     elseIf option == oPage
