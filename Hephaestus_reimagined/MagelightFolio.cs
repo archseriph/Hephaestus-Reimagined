@@ -23,7 +23,9 @@ namespace Hephaestus_reimagined
         const string PageFolder = @"Magelight\Hephaestus\views\folio";
         const string DrawingFolder = "drawings"; // relative to the page folder
 
-        public static void Write(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, FormList schematicItems, bool community)
+        // levels: null when Smithing levels are not required, and the page then neither shows nor groups by them.
+        internal static void Write(IPatcherState<ISkyrimMod, ISkyrimModGetter> state, FormList schematicItems, bool community,
+            SmithingLevels? levels, FormList temperItems)
         {
             string page = Path.Combine(state.DataFolderPath, PageFolder);
             if (!File.Exists(Path.Combine(page, "index.html")))
@@ -43,11 +45,21 @@ namespace Hephaestus_reimagined
                 var (drawing, source) = PickDrawing(state, page, item, key, type, community);
                 if (source != "Generic") own++;
                 // the last field identifies the item across patcher runs: the page keeps the player's own sorting by it
-                entries.Add(new object[] { name, type, drawing, source, key.ModKey.FileName.String, key.ToString() });
+                entries.Add(new object[] { name, type, drawing, source, key.ModKey.FileName.String, key.ToString(), levels?.Items.GetValueOrDefault(key) ?? 0 });
             }
 
             var text = "// Written by the Hephaestus Reimagined patcher. Run it again after changing gear mods or drawings.\n"
                 + "window.HEP_PLATES = " + JsonSerializer.Serialize(entries) + ";\n";
+            if (levels != null)
+            {
+                // by name, because the Study tab is sent names; it also covers items that have no schematic
+                var temper = new SortedDictionary<string, int>(StringComparer.Ordinal);
+                foreach (var link in temperItems.Items)
+                    if (state.LinkCache.TryResolve<IItemGetter>(link.FormKey, out var item) && (item as INamedGetter)?.Name is { } name)
+                        temper[name] = levels.Items.GetValueOrDefault(link.FormKey);
+                text += "window.HEP_TEMPER = " + JsonSerializer.Serialize(temper) + ";\n";
+                text += "window.HEP_LADDER = " + JsonSerializer.Serialize(levels.Name) + ";\n";
+            }
             var path = Path.Combine(page, "plates.js");
             File.WriteAllText(path, text, new UTF8Encoding(false));
             Console.WriteLine($"Magelight portfolio: {entries.Count} schematics written to {path} ({own} with community drawings).");

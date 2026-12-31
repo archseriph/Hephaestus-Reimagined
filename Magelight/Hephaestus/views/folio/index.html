@@ -5,7 +5,8 @@
   <meta charset="utf-8">
   <title>Hephaestus</title>
   <link rel="stylesheet" href="folio.css">
-  <!-- Written by the patcher: window.HEP_PLATES = [[name, type, drawing, source, plugin], ...] in registry order. -->
+  <!-- Written by the patcher: window.HEP_PLATES = [[name, type, drawing, source, plugin, id, level], ...] in registry order,
+       and window.HEP_TEMPER = {name: level} and window.HEP_LADDER when levels are required. -->
   <script src="plates.js"></script>
 </head>
 <body>
@@ -28,6 +29,7 @@
         <div class="bar">
           <input id="search" type="text" placeholder="Search" autocomplete="off">
           <div id="sort" class="choice">
+            <button id="by-level" type="button" data-v="level" hidden>By level</button>
             <button type="button" data-v="new" class="on">Newest</button>
             <button type="button" data-v="name">A to Z</button>
           </div>
@@ -44,6 +46,7 @@
         <div id="info">
           <h2 id="name"></h2>
           <p id="meta"></p>
+          <p id="needs" hidden></p>
           <p id="from" class="note"></p>
           <div class="turn">
             <button id="prev" type="button">&#9664; Previous</button>

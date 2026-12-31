@@ -77,6 +77,7 @@ Everything here makes the patch touch more or less of your load order, or change
 | **Schematics folio** | Off by default. Adds a power that opens a folio holding a drawing of every recipe you have learned. With Magelight UI (optional) it opens a portfolio page instead, a card for each learned drawing; its own drawings go in Magelight/Hephaestus/views/folio/drawings. Modular pieces on the extra slots get their own tabs, sorted by item name. Anything the name and slot do not identify goes under Unclassified, and you can move any schematic to another section from its page; drawings for them are named Shoulders, Arms, Legs, Skirts, Underwear, Belts, Torso, Capes, Masks, Neck, Earrings, Tails and Accessories. |
 | **Balance** | How many schematics and how much study things take, and tiers for modded materials. |
 | **Original requirements** | Remove everything (default), remove only smithing perks, or keep everything and add the schematic on top. |
+| **Smithing level** | Off by default. *Require a smithing level* makes crafting and tempering also need the level the item's smithing perk asked for. |
 | **Only patch these plugins / blacklists** | Narrow the patch to what you care about. |
 
 A schematic drops *alongside* its item, so the item itself keeps its normal drop odds.
@@ -106,6 +107,17 @@ By default the schematic is the only thing standing between you and a crafting r
 So Hephaestus works best with a smithing tree whose perks give you something extra, such as stronger tempering, cheaper materials or bonus output, rather than one that mostly unlocks recipes. Full perk overhauls with that kind of smithing tree fit well. Run Synthesis after installing one.
 
 If you'd rather your perks still decide what you can craft, set **Original requirements** to keep everything. You'll then need both the perk and the schematic.
+
+## Smithing levels
+
+With **Require a smithing level** on, you still need no perk, but you need the level that perk asked for. The patcher works the numbers out from your load order each time it runs:
+
+- **Skill Tree Hold:** its Blacksmith tree level (Elven and Dwarven 5, Orcish and the plate armors 10, Glass 20, Ebony 30, Daedric 40, Dragon 85 at the time of writing).
+- **Otherwise:** the Smithing skill level on each perk (in the base game Elven and Dwarven 30, Orcish and the plate armors 50, Glass 70, Ebony 80, Daedric 90, Dragon 100), so a perk overhaul's own numbers are used.
+
+Iron, steel and leather need none. A unique with no crafting recipe takes the usual level of the ingot it is tempered with. A mod that keeps its levels somewhere else than on its perks is not read.
+
+A learned recipe above your level does not appear at the bench until you reach it. The schematic says which level it needs, and the Magelight portfolio groups by type and level. Whatever the item, the game itself improves nothing below about Smithing skill 14.
 
 ## Credits
 

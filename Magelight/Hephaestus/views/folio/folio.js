@@ -48,6 +48,11 @@
   var pick = { sort: "new", set: "", type: "", status: "progress", group: "" };
   var drawn = 0;
   var shown = [], current = -1;
+  var temperLevels = window.HEP_TEMPER || null;   // item name -> Smithing level; only when the patch requires levels
+  var TEMPER_FLOOR = 14;                          // the game itself improves nothing below this Smithing skill
+  var ladder = window.HEP_LADDER || "Smithing";   // what the levels count: the skill, or a skill tree's own level
+  var skillLadder = ladder === "Smithing";
+  if (temperLevels) pick.sort = "level";
 
   var $ = function (id) { return document.getElementById(id); };
   var hep = function (name, arg) { if (typeof window[name] === "function") window[name](arg || ""); };
@@ -62,6 +67,22 @@
   function byName(a, b) { return plate(a)[0].localeCompare(plate(b)[0]); }
   function rank(i) { return i in recentRank ? recentRank[i] : 100000; }
   function byNewest(a, b) { return rank(a) - rank(b) || byName(a, b); }
+  function levelOf(i) { return +plate(i)[6] || 0; }
+  function craftText(level) { return level ? ladder + " " + level : "no level needed"; }
+  function temperText(level) {
+    if (skillLadder) return "Smithing " + level;
+    return (level ? ladder + " " + level + ", and " : "") + "Smithing " + TEMPER_FLOOR;
+  }
+  function byLevel(a, b) {
+    return GROUP_ORDER.indexOf(groupOf(a)) - GROUP_ORDER.indexOf(groupOf(b)) ||
+      label(typeOf(a)).localeCompare(label(typeOf(b))) || levelOf(a) - levelOf(b) || byName(a, b);
+  }
+  function heading(i) { return label(typeOf(i)) + " \u00b7 " + craftText(levelOf(i)); }
+  // null when the item cannot be tempered
+  function temperOf(name) {
+    return temperLevels && Object.prototype.hasOwnProperty.call(temperLevels, name)
+      ? (skillLadder ? Math.max(TEMPER_FLOOR, temperLevels[name]) : temperLevels[name]) : null;
+  }
 
   function bits(text, limit) {
     var words = text ? text.split(",") : [], out = [];
@@ -190,6 +211,8 @@
     var grid = $("grid");
     for (; drawn < Math.min(upTo, shown.length); drawn++) {
       var i = shown[drawn];
+      if (pick.sort === "level" && (drawn === 0 || heading(shown[drawn - 1]) !== heading(i)))
+        grid.appendChild(el("h3", "heading", heading(i)));
       var card = el("button", "card");
       card.type = "button";
       card.dataset.i = i;
@@ -197,6 +220,10 @@
       setDrawing(img, i);
       card.appendChild(img);
       card.appendChild(el("span", "title", plate(i)[0]));
+      if (pick.sort !== "level" && levelOf(i)) {       // the grouped view says it in the heading
+        card.className = "card with-level";
+        card.appendChild(el("span", "level", craftText(levelOf(i))));
+      }
       if (unseen[i]) card.appendChild(el("span", "badge", "New"));
       grid.appendChild(card);
     }
@@ -208,7 +235,7 @@
       var p = plate(i);
       return (!pick.set || groupOf(i) === pick.set) && (!pick.type || typeOf(i) === pick.type) &&
         (!q || p[0].toLowerCase().indexOf(q) !== -1);
-    }).sort(pick.sort === "new" ? byNewest : byName);
+    }).sort(pick.sort === "new" ? byNewest : pick.sort === "level" ? byLevel : byName);
     $("grid").innerHTML = "";
     $("grid").scrollTop = 0;
     drawn = 0;
@@ -232,6 +259,10 @@
     $("name").textContent = p[0];
     $("meta").textContent = label(typeOf(i)) + (moves[idOf(i)] ? " (moved here by you)" : "");
     $("from").textContent = "From " + p[4] + (p[3] === "Generic" ? "" : " \u00b7 community drawing");
+    var temper = temperOf(p[0]);
+    $("needs").hidden = !temperLevels;
+    $("needs").textContent = "To craft: " + craftText(levelOf(i)) +
+      (temper === null ? "" : "\nTo temper: " + temperText(temper));
     setDrawing($("drawing"), i);
     $("gallery").hidden = true;
     $("page").hidden = false;
@@ -324,18 +355,26 @@
       return;
     }
     var step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
-    var cards = $("grid").children;
+    var cards = $("grid").querySelectorAll("button.card");   // headings sit between them
     if (!cards.length) return;
     var at = Array.prototype.indexOf.call(cards, document.activeElement);
-    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      var row = 0;
-      while (row < cards.length && cards[row].offsetTop === cards[0].offsetTop) row++;
-      step = e.key === "ArrowUp" ? -row : row;
+    var vertical = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    if (!step && !vertical) return;
+    var to = at + step;
+    if (vertical && at >= 0) {       // rows differ in length under headings, so go by position
+      var from = cards[at], best = null, bestRow = 0;
+      for (var k = at + vertical; k >= 0 && k < cards.length; k += vertical) {
+        var c = cards[k];
+        if (c.offsetTop === from.offsetTop) continue;
+        if (best !== null && c.offsetTop !== bestRow) break;
+        if (best === null || Math.abs(c.offsetLeft - from.offsetLeft) < Math.abs(cards[best].offsetLeft - from.offsetLeft)) best = k;
+        bestRow = c.offsetTop;
+      }
+      to = best === null ? at : best;
     }
-    if (!step) return;
-    if (at + step >= cards.length - 1) addCards(drawn + BATCH);
-    var to = at < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, at + step));
+    to = at < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, to));
     cards[to].focus();
+    if (to >= cards.length - 1) addCards(drawn + BATCH);
     e.preventDefault();
   });
 
@@ -361,7 +400,7 @@
     var pool = pick.status === "learned" ? learned : pick.status === "progress" ? unfinished : learned.concat(unfinished);
     var rows = pool.filter(function (i) {
       return (!pick.group || groupOf(i) === pick.group) && (!q || plate(i)[0].toLowerCase().indexOf(q) !== -1);
-    }).sort(byName);
+    }).sort(function (a, b) { return levelOf(a) - levelOf(b) || byName(a, b); });
     var ol = $("r-list");
     ol.innerHTML = "";
     rows.forEach(function (i) {
@@ -379,7 +418,7 @@
       } else {
         val.textContent = "In progress";
       }
-      li.appendChild(el("span", "", plate(i)[0]));
+      li.appendChild(el("span", "", plate(i)[0] + (temperLevels ? " \u00b7 " + craftText(levelOf(i)) : "")));
       li.appendChild(val);
       ol.appendChild(li);
     });
@@ -391,22 +430,45 @@
 
   // ---------------------------------------------------------------- Study
 
+  var studied = [];          // rows as they arrive, newest first
+  function studyRow(name, text) {
+    var li = el("li");
+    li.appendChild(el("span", "", name));
+    li.appendChild(el("span", "val", text));
+    $("s-list").appendChild(li);
+  }
   window.hepBeginStudy = function (mode) {
     $("s-list").innerHTML = "";
+    studied = [];
     $("s-head").textContent = String(mode).toLowerCase() === "off" ? "Tempering study is off in this patch." : "Reading studied items...";
   };
   window.hepAddStudy = function (row) {
     var s = String(row || ""), b = s.lastIndexOf("|"), a = s.lastIndexOf("|", b - 1);
     if (a < 0) return;
-    var li = el("li");
-    li.appendChild(el("span", "", s.slice(0, a)));
-    li.appendChild(el("span", "val", s.slice(a + 1, b)));
-    $("s-list").appendChild(li);
+    var name = s.slice(0, a), text = s.slice(a + 1, b);
+    if (temperLevels) studied.push({ name: name, text: text, level: temperOf(name), at: studied.length });
+    else studyRow(name, text);
   };
+  // with levels required, tempering is grouped by the level it needs
+  function groupStudied() {
+    var last = false;
+    studied.sort(function (x, y) {
+      return (x.level === null ? 1000 : x.level) - (y.level === null ? 1000 : y.level) || x.at - y.at;
+    }).forEach(function (r) {
+      if (r.level !== last) {
+        $("s-list").appendChild(el("li", "heading", r.level === null ? "Not temperable"
+          : "Tempering needs " + (r.level ? ladder + " " + r.level : "no " + ladder + " level")));
+        last = r.level;
+      }
+      studyRow(r.name, r.text);
+    });
+  }
   window.hepEndStudy = function (count) {
     var n = parseInt(count, 10) || 0;
+    if (temperLevels) groupStudied();
     $("s-head").textContent = n === 0 ? "Nothing studied yet. Use the Study Item power."
-      : n + " items studied, newest first" + (n > 300 ? " (the newest 300 are shown)" : "") + ".";
+      : n + " items studied, " + (temperLevels ? "by the level tempering needs" : "newest first") +
+        (temperLevels && !skillLadder ? " (the game also needs Smithing " + TEMPER_FLOOR + " to improve anything)" : "") + (n > 300 ? " (the newest 300 are shown)" : "") + ".";
   };
 
   // ---------------------------------------------------------------- Settings
@@ -432,6 +494,11 @@
   $("set-other").addEventListener("click", function () { hep("hepSetting", "showOther=" + (showOther ? "0" : "1")); });
   $("rescan").addEventListener("click", function () { $("scan-state").textContent = "Rescans after you close this window"; hep("hepRescan"); });
 
+  if (temperLevels) {
+    $("by-level").hidden = false;
+    var sorts = $("sort").children;
+    for (var k = 0; k < sorts.length; k++) sorts[k].className = sorts[k].dataset.v === pick.sort ? "on" : "";
+  }
   window.hepShowTab("folio");
   renderGrid();
 })();

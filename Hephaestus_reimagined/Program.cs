@@ -681,6 +681,14 @@ namespace Hephaestus_reimagined
                 itemCOBJs[itemFormKey] = new List<FormKey>();
             }
 
+            // read before any recipe is changed
+            var levels = settings.RequireSmithingLevel
+                ? SmithingLevels.Read(state.LinkCache, state.DataFolderPath, itemCOBJs, temperCOBJsCache)
+                : null;
+            if (levels != null)
+                Console.WriteLine($"{levels.Name} levels required: " + string.Join(", ",
+                    levels.Items.Values.GroupBy(l => l).OrderBy(g => g.Key).Select(g => $"{(g.Key == 0 ? "none" : g.Key.ToString())}: {g.Count()} items")));
+
             Console.WriteLine($"Found {itemCOBJs.Count} items total. Creating mastery records...");
             Console.WriteLine(string.Empty);
 
@@ -917,6 +925,8 @@ namespace Hephaestus_reimagined
 
                 // Crafting gate: craftable items need their schematics
                 Perk? craftingUnlockPerk = null;
+                int level = levels?.Items.GetValueOrDefault(createdItemFormKey) ?? 0;
+                string levelNote = level > 0 ? $"\n\nRequires {levels!.Name} {level}." : string.Empty;
 
                 if (settings.Gates.Crafting && cobjFormKeys.Count > 0)
                 {
@@ -941,9 +951,10 @@ namespace Hephaestus_reimagined
                         studyRecipes
                             ? $"Schematic: {objName} [{(int)Math.Ceiling(complexity * recipeHours - 0.01)} h study]"
                             : $"Schematic: {objName} [needs {complexity}]",
-                        studyRecipes
+                        (studyRecipes
                             ? $"Detailed schematics for crafting {objName}.\n\nReading them takes 1 hour off the study needed to learn it."
-                            : $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress.",
+                            : $"Detailed schematics for crafting {objName}.\n\nYou need {complexity} schematics of this kind before you can craft it. Reading this one adds it to your progress.")
+                            + levelNote,
                         schematicBookTemplate, craftingProgress.FormKey, craftingThreshold.FormKey, craftingPerk.FormKey);
 
                     if (breakdownRecipes)
@@ -1002,6 +1013,8 @@ namespace Hephaestus_reimagined
                         else if (createdItemFormKey == Skyrim.Armor.ArmorHideHelmet.FormKey)
                             modifiedCraftingCOBJ.Conditions.Add(TutorialBypass(70, CompareOperator.EqualTo));
                         modifiedCraftingCOBJ.Conditions.Add(PerkCondition(craftingPerk.FormKey));
+                        if (level > 0)
+                            modifiedCraftingCOBJ.Conditions.Add(levels!.AtLeast(level));
 
                         if (
                             !settings.DragonMaterialGate.Global.IsNull
@@ -1083,6 +1096,13 @@ namespace Hephaestus_reimagined
 
                     // All items: require mastery perk to temper
                     Require(masteryPerk.FormKey);
+
+                    if (level > 0)
+                    {
+                        if (tutorialStage is int bypass)
+                            modifiedTemperCOBJ.Conditions.Add(TutorialBypass(bypass, CompareOperator.GreaterThanOrEqualTo));
+                        modifiedTemperCOBJ.Conditions.Add(levels!.AtLeast(level));
+                    }
 
                     if (settings.ShowDebugLogs)
                         Console.WriteLine($"  Patched tempering COBJ: {temperCOBJ.EditorID}");
@@ -1204,7 +1224,8 @@ namespace Hephaestus_reimagined
                 ? SchematicFolio.Build(state, settings.Folio, schematicItemsList, schematicBooksList, schematicBookTemplate)
                 : null;
             if (folio != null && settings.Folio.MagelightPage)
-                MagelightFolio.Write(state, schematicItemsList, settings.Folio.CommunityDrawings);
+                MagelightFolio.Write(state, schematicItemsList, settings.Folio.CommunityDrawings,
+                    levels, trackedItemsList);
 
             Console.WriteLine("Creating MCM quest...");
             var mcmQuest = state.PatchMod.Quests.AddNew("HEP_MCMQuest");

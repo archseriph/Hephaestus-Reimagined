@@ -45,6 +45,11 @@ header button { margin-left: 0.4rem; }
 }
 #grid button.card:hover, #grid button.card:focus { background: #f9eecd; }
 .card img { width: 100%; height: 12.6rem; object-fit: contain; }
+.card.with-level img { height: 11.4rem; }
+.card .level { font-size: 0.8rem; color: #5a4428; }
+#needs { white-space: pre-line; }
+#grid h3.heading { width: 100%; margin: 0.2rem 0 0.6rem; border-bottom: 0.12rem solid #8a6a3a; }
+.rows li.heading { font-size: 1.15rem; border-bottom: 0.15rem solid #8a6a3a; padding-top: 0.9rem; }
 .card .title { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.15; text-align: center; max-height: 2.3em; overflow: hidden; }
 .card .badge {
   position: absolute; top: 0.4rem; right: 0.4rem; font-size: 0.8rem;

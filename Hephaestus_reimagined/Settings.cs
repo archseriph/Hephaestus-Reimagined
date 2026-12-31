@@ -193,6 +193,10 @@ namespace Hephaestus_reimagined
         [SynthesisDescription("ReplaceAll: the schematic is the only requirement. RemoveSmithingPerksOnly: smithing perk requirements go, everything else (quest, DLC and mod toggle conditions) stays. KeepAll: the schematic is added on top of what the recipe already asks for.")]
         public RecipeConditionMode RecipeConditions { get; set; } = RecipeConditionMode.ReplaceAll;
 
+        [SynthesisSettingName("Require a smithing level")]
+        [SynthesisDescription("Crafting and tempering also need the level the item's smithing perk asked for, without needing the perk. With Skill Tree Hold that is its Blacksmith tree level; otherwise the Smithing skill level on the perk, read from your load order. The schematics portfolio groups by that level and shows it.")]
+        public bool RequireSmithingLevel { get; set; } = false;
+
         [SynthesisSettingName("Extra perks to treat as smithing perks")]
         [SynthesisDescription("Used by RemoveSmithingPerksOnly. Perks in the Smithing tree are found automatically; add any a mod keeps outside it.")]
         public List<IFormLinkGetter<IPerkGetter>> ExtraSmithingPerks { get; set; } = new();
